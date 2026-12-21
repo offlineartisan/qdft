@@ -1,0 +1,823 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Baseline proved `#![total]` 0-axiom Constant-Q Sliding DFT (`qdft_core`) kernels
+//! (`f64` and `f32`, rectangular and cosine-windowed forward QDFT + inverse QDFT)
+//! matching `jurihock/qdft` at exact `0 ULP` IEEE-754 parity.
+//!
+//! Flat interleaved complex layout: complex slice of length `M` is represented as
+//! `[re_0, im_0, re_1, im_1, ..., re_{M-1}, im_{M-1}]` (`2 * M` scalars).
+
+use core::num::MaybeNan;
+
+#[inline(always)]
+pub fn mn64(x: f64) -> MaybeNan<f64> {
+    MaybeNan::<f64>::new(x)
+}
+
+#[inline(always)]
+pub fn to_f64(x: MaybeNan<f64>) -> f64 {
+    f64::from_bits(x.to_bits())
+}
+
+#[inline(always)]
+pub fn mn32(x: f32) -> MaybeNan<f32> {
+    MaybeNan::<f32>::new(x)
+}
+
+#[inline(always)]
+pub fn to_f32(x: MaybeNan<f32>) -> f32 {
+    f32::from_bits(x.to_bits())
+}
+
+#[inline(always)]
+fn ring_push_f64(inputs: &mut [f64], head: &mut usize, sample: f64)
+    requires in_pos { 0 < length inputs.old }
+    requires h_ok { head.old < length inputs.old }
+    ensures len_kept { length inputs.new ≡ length inputs.old }
+    ensures h_next { head.new < length inputs.old }
+{
+    let len = inputs.len();
+    let h = *head;
+    inputs[h] = sample;
+    let next = h + 1;
+    *head = if next == len { 0 } else { next };
+}
+
+#[inline(always)]
+fn ring_push_f32(inputs: &mut [f32], head: &mut usize, sample: f32)
+    requires in_pos { 0 < length inputs.old }
+    requires h_ok { head.old < length inputs.old }
+    ensures len_kept { length inputs.new ≡ length inputs.old }
+    ensures h_next { head.new < length inputs.old }
+{
+    let len = inputs.len();
+    let h = *head;
+    inputs[h] = sample;
+    let next = h + 1;
+    *head = if next == len { 0 } else { next };
+}
+
+#[inline(always)]
+fn ring_get_f64(inputs: &[f64], head: usize, pos: usize) -> f64
+    requires in_pos { 0 < length inputs.now }
+    requires in_cap { length inputs.now ≤ 1000000000 }
+    requires h_ok { head < length inputs.now }
+    requires pos_ok { pos < length inputs.now }
+{
+    let len = inputs.len();
+    let idx = head + pos;
+    let wrapped = if idx >= len { idx - len } else { idx };
+    inputs[wrapped]
+}
+
+#[inline(always)]
+fn ring_get_f32(inputs: &[f32], head: usize, pos: usize) -> f32
+    requires in_pos { 0 < length inputs.now }
+    requires in_cap { length inputs.now ≤ 1000000000 }
+    requires h_ok { head < length inputs.now }
+    requires pos_ok { pos < length inputs.now }
+{
+    let len = inputs.len();
+    let idx = head + pos;
+    let wrapped = if idx >= len { idx - len } else { idx };
+    inputs[wrapped]
+}
+
+// ============================================================================
+// 1. Forward windowed QDFT — f64 (single-step + coarse-grained block)
+// ============================================================================
+
+#[inline(never)]
+pub fn qdft_windowed_step_f64(
+    inputs: &[f64],
+    head: usize,
+    periods: &[usize],
+    offsets: &[usize],
+    weights: &[f64],
+    fiddles: &[f64],
+    twiddles: &[f64],
+    outputs: &mut [f64],
+    dft: &mut [f64],
+    size: usize,
+    a: f64,
+    b: f64,
+)
+    requires bounds {
+        (0 < length inputs.now)
+        × (length inputs.now ≤ 1000000000)
+        × (head < length inputs.now)
+        × (size ≤ 1000000)
+        × (length periods.now ≡ size)
+        × (length offsets.now ≡ size)
+        × (length weights.now ≡ size)
+        × (length fiddles.now ≡ size * 6)
+        × (length twiddles.now ≡ size * 6)
+        × (length outputs.old ≡ size * 6)
+        × (length dft.old ≡ size * 2)
+    }
+    ensures kept {
+        (length outputs.new ≡ size * 6)
+        × (length dft.new ≡ size * 2)
+    }
+{
+    let in_len = inputs.len();
+    let ma = mn64(a);
+    let mb = mn64(b);
+    let mut i: usize = 0;
+    let mut j: usize = 0;
+
+    'bins: while i < size {
+        let period = periods[i];
+        let offset = offsets[i];
+        let weight = mn64(weights[i]);
+
+        let left_s = if offset < in_len && period < in_len - offset {
+            ring_get_f64(inputs, head, offset + period)
+        } else {
+            0.0_f64
+        };
+        let right_s = if offset < in_len {
+            ring_get_f64(inputs, head, offset)
+        } else {
+            0.0_f64
+        };
+        let left = mn64(left_s);
+        let right = mn64(right_s);
+
+        // Sub-band 0 (k0 = 3*i)
+        let d0_re = (mn64(fiddles[j]) * left - right) * weight;
+        let d0_im = (mn64(fiddles[j + 1]) * left) * weight;
+        let s0_re = mn64(outputs[j]) + d0_re;
+        let s0_im = mn64(outputs[j + 1]) + d0_im;
+        let tw0_re = mn64(twiddles[j]);
+        let tw0_im = mn64(twiddles[j + 1]);
+        let o0_re = tw0_re * s0_re - tw0_im * s0_im;
+        let o0_im = tw0_re * s0_im + tw0_im * s0_re;
+        outputs[j] = to_f64(o0_re);
+        outputs[j + 1] = to_f64(o0_im);
+
+        // Sub-band 1 (k1 = 3*i + 1)
+        let d1_re = (mn64(fiddles[j + 2]) * left - right) * weight;
+        let d1_im = (mn64(fiddles[j + 3]) * left) * weight;
+        let s1_re = mn64(outputs[j + 2]) + d1_re;
+        let s1_im = mn64(outputs[j + 3]) + d1_im;
+        let tw1_re = mn64(twiddles[j + 2]);
+        let tw1_im = mn64(twiddles[j + 3]);
+        let o1_re = tw1_re * s1_re - tw1_im * s1_im;
+        let o1_im = tw1_re * s1_im + tw1_im * s1_re;
+        outputs[j + 2] = to_f64(o1_re);
+        outputs[j + 3] = to_f64(o1_im);
+
+        // Sub-band 2 (k2 = 3*i + 2)
+        let d2_re = (mn64(fiddles[j + 4]) * left - right) * weight;
+        let d2_im = (mn64(fiddles[j + 5]) * left) * weight;
+        let s2_re = mn64(outputs[j + 4]) + d2_re;
+        let s2_im = mn64(outputs[j + 5]) + d2_im;
+        let tw2_re = mn64(twiddles[j + 4]);
+        let tw2_im = mn64(twiddles[j + 5]);
+        let o2_re = tw2_re * s2_re - tw2_im * s2_im;
+        let o2_im = tw2_re * s2_im + tw2_im * s2_re;
+        outputs[j + 4] = to_f64(o2_re);
+        outputs[j + 5] = to_f64(o2_im);
+
+        // 3-tap frequency-domain cosine window: out1 * a + (out0 + out2) * b
+        let d_idx = i * 2;
+        dft[d_idx] = to_f64(o1_re * ma + (o0_re + o2_re) * mb);
+        dft[d_idx + 1] = to_f64(o1_im * ma + (o0_im + o2_im) * mb);
+
+        i += 1;
+        j += 6;
+    }
+}
+
+#[inline(never)]
+pub fn qdft_windowed_block_f64(
+    samples: &[f64],
+    inputs: &mut [f64],
+    head: &mut usize,
+    periods: &[usize],
+    offsets: &[usize],
+    weights: &[f64],
+    fiddles: &[f64],
+    twiddles: &[f64],
+    outputs: &mut [f64],
+    dfts: &mut [f64],
+    size: usize,
+    a: f64,
+    b: f64,
+)
+    requires bounds {
+        (0 < length inputs.old)
+        × (length inputs.old ≤ 1000000000)
+        × (head.old < length inputs.old)
+        × (size ≤ 1000000)
+        × (length samples.now ≤ 100000000)
+        × (length periods.now ≡ size)
+        × (length offsets.now ≡ size)
+        × (length weights.now ≡ size)
+        × (length fiddles.now ≡ size * 6)
+        × (length twiddles.now ≡ size * 6)
+        × (length outputs.old ≡ size * 6)
+        × (length dfts.old ≡ length samples.now * (size * 2))
+    }
+    ensures kept {
+        (length inputs.new ≡ length inputs.old)
+        × (head.new < length inputs.old)
+        × (length outputs.new ≡ size * 6)
+        × (length dfts.new ≡ length samples.now * (size * 2))
+    }
+{
+    let n = samples.len();
+    let frame_len = size * 2;
+    let mut t: usize = 0;
+
+    'blk: while t < n {
+        ring_push_f64(inputs, head, samples[t]);
+        let start = t * frame_len;
+        let (_, tail) = dfts.split_at_mut(start);
+        let (frame, _) = tail.split_at_mut(frame_len);
+        qdft_windowed_step_f64(
+            inputs, *head, periods, offsets, weights, fiddles, twiddles, outputs, frame, size, a, b,
+        );
+        t += 1;
+    }
+}
+
+// ============================================================================
+// 2. Forward rectangular QDFT — f64 (single-step + coarse-grained block)
+// ============================================================================
+
+#[inline(never)]
+pub fn qdft_rect_step_f64(
+    inputs: &[f64],
+    head: usize,
+    periods: &[usize],
+    offsets: &[usize],
+    weights: &[f64],
+    fiddles: &[f64],
+    twiddles: &[f64],
+    outputs: &mut [f64],
+    dft: &mut [f64],
+    size: usize,
+)
+    requires bounds {
+        (0 < length inputs.now)
+        × (length inputs.now ≤ 1000000000)
+        × (head < length inputs.now)
+        × (size ≤ 1000000)
+        × (length periods.now ≡ size)
+        × (length offsets.now ≡ size)
+        × (length weights.now ≡ size)
+        × (length fiddles.now ≡ size * 6)
+        × (length twiddles.now ≡ size * 6)
+        × (length outputs.old ≡ size * 6)
+        × (length dft.old ≡ size * 2)
+    }
+    ensures kept {
+        (length outputs.new ≡ size * 6)
+        × (length dft.new ≡ size * 2)
+    }
+{
+    let in_len = inputs.len();
+    let mut i: usize = 0;
+    let mut j: usize = 2;
+
+    'bins: while i < size {
+        let period = periods[i];
+        let offset = offsets[i];
+        let weight = mn64(weights[i]);
+
+        let left_s = if offset < in_len && period < in_len - offset {
+            ring_get_f64(inputs, head, offset + period)
+        } else {
+            0.0_f64
+        };
+        let right_s = if offset < in_len {
+            ring_get_f64(inputs, head, offset)
+        } else {
+            0.0_f64
+        };
+        let left = mn64(left_s);
+        let right = mn64(right_s);
+
+        let d1_re = (mn64(fiddles[j]) * left - right) * weight;
+        let d1_im = (mn64(fiddles[j + 1]) * left) * weight;
+        let s1_re = mn64(outputs[j]) + d1_re;
+        let s1_im = mn64(outputs[j + 1]) + d1_im;
+        let tw1_re = mn64(twiddles[j]);
+        let tw1_im = mn64(twiddles[j + 1]);
+        let o1_re = tw1_re * s1_re - tw1_im * s1_im;
+        let o1_im = tw1_re * s1_im + tw1_im * s1_re;
+
+        let r = to_f64(o1_re);
+        let m = to_f64(o1_im);
+        outputs[j] = r;
+        outputs[j + 1] = m;
+
+        let d_idx = i * 2;
+        dft[d_idx] = r;
+        dft[d_idx + 1] = m;
+
+        i += 1;
+        j += 6;
+    }
+}
+
+#[inline(never)]
+pub fn qdft_rect_block_f64(
+    samples: &[f64],
+    inputs: &mut [f64],
+    head: &mut usize,
+    periods: &[usize],
+    offsets: &[usize],
+    weights: &[f64],
+    fiddles: &[f64],
+    twiddles: &[f64],
+    outputs: &mut [f64],
+    dfts: &mut [f64],
+    size: usize,
+)
+    requires bounds {
+        (0 < length inputs.old)
+        × (length inputs.old ≤ 1000000000)
+        × (head.old < length inputs.old)
+        × (size ≤ 1000000)
+        × (length samples.now ≤ 100000000)
+        × (length periods.now ≡ size)
+        × (length offsets.now ≡ size)
+        × (length weights.now ≡ size)
+        × (length fiddles.now ≡ size * 6)
+        × (length twiddles.now ≡ size * 6)
+        × (length outputs.old ≡ size * 6)
+        × (length dfts.old ≡ length samples.now * (size * 2))
+    }
+    ensures kept {
+        (length inputs.new ≡ length inputs.old)
+        × (head.new < length inputs.old)
+        × (length outputs.new ≡ size * 6)
+        × (length dfts.new ≡ length samples.now * (size * 2))
+    }
+{
+    let n = samples.len();
+    let frame_len = size * 2;
+    let mut t: usize = 0;
+
+    'blk: while t < n {
+        ring_push_f64(inputs, head, samples[t]);
+        let start = t * frame_len;
+        let (_, tail) = dfts.split_at_mut(start);
+        let (frame, _) = tail.split_at_mut(frame_len);
+        qdft_rect_step_f64(
+            inputs, *head, periods, offsets, weights, fiddles, twiddles, outputs, frame, size,
+        );
+        t += 1;
+    }
+}
+
+// ============================================================================
+// 3. Inverse QDFT — f64 (single-step + coarse-grained block)
+// ============================================================================
+
+#[inline(never)]
+pub fn iqdft_step_f64(twiddles: &[f64], dft: &[f64], size: usize) -> f64
+    requires bounds {
+        (size ≤ 1000000)
+        × (length twiddles.now ≡ size * 6)
+        × (length dft.now ≡ size * 2)
+    }
+{
+    let mut acc = mn64(0.0_f64);
+    let mut i: usize = 0;
+    let mut j: usize = 2;
+
+    'bins: while i < size {
+        let d_idx = i * 2;
+        let re = mn64(dft[d_idx]) * mn64(twiddles[j]) - mn64(dft[d_idx + 1]) * mn64(twiddles[j + 1]);
+        acc = acc + re;
+        i += 1;
+        j += 6;
+    }
+    to_f64(acc)
+}
+
+#[inline(never)]
+pub fn iqdft_block_f64(twiddles: &[f64], dfts: &[f64], samples: &mut [f64], size: usize)
+    requires bounds {
+        (size ≤ 1000000)
+        × (length samples.old ≤ 100000000)
+        × (length twiddles.now ≡ size * 6)
+        × (length dfts.now ≡ length samples.old * (size * 2))
+    }
+    ensures kept { length samples.new ≡ length samples.old }
+{
+    let n = samples.len();
+    let frame_len = size * 2;
+    let mut t: usize = 0;
+
+    'blk: while t < n {
+        let start = t * frame_len;
+        let (_, tail) = dfts.split_at(start);
+        let (frame, _) = tail.split_at(frame_len);
+        samples[t] = iqdft_step_f64(twiddles, frame, size);
+        t += 1;
+    }
+}
+
+// ============================================================================
+// 4. Forward windowed QDFT — f32 (single-step + coarse-grained block)
+// ============================================================================
+
+#[inline(never)]
+pub fn qdft_windowed_step_f32(
+    inputs: &[f32],
+    head: usize,
+    periods: &[usize],
+    offsets: &[usize],
+    weights: &[f32],
+    fiddles: &[f32],
+    twiddles: &[f32],
+    outputs: &mut [f32],
+    dft: &mut [f32],
+    size: usize,
+    a: f32,
+    b: f32,
+)
+    requires bounds {
+        (0 < length inputs.now)
+        × (length inputs.now ≤ 1000000000)
+        × (head < length inputs.now)
+        × (size ≤ 1000000)
+        × (length periods.now ≡ size)
+        × (length offsets.now ≡ size)
+        × (length weights.now ≡ size)
+        × (length fiddles.now ≡ size * 6)
+        × (length twiddles.now ≡ size * 6)
+        × (length outputs.old ≡ size * 6)
+        × (length dft.old ≡ size * 2)
+    }
+    ensures kept {
+        (length outputs.new ≡ size * 6)
+        × (length dft.new ≡ size * 2)
+    }
+{
+    let in_len = inputs.len();
+    let ma = mn32(a);
+    let mb = mn32(b);
+    let mut i: usize = 0;
+    let mut j: usize = 0;
+
+    'bins: while i < size {
+        let period = periods[i];
+        let offset = offsets[i];
+        let weight = mn32(weights[i]);
+
+        let left_s = if offset < in_len && period < in_len - offset {
+            ring_get_f32(inputs, head, offset + period)
+        } else {
+            0.0_f32
+        };
+        let right_s = if offset < in_len {
+            ring_get_f32(inputs, head, offset)
+        } else {
+            0.0_f32
+        };
+        let left = mn32(left_s);
+        let right = mn32(right_s);
+
+        let d0_re = (mn32(fiddles[j]) * left - right) * weight;
+        let d0_im = (mn32(fiddles[j + 1]) * left) * weight;
+        let s0_re = mn32(outputs[j]) + d0_re;
+        let s0_im = mn32(outputs[j + 1]) + d0_im;
+        let tw0_re = mn32(twiddles[j]);
+        let tw0_im = mn32(twiddles[j + 1]);
+        let o0_re = tw0_re * s0_re - tw0_im * s0_im;
+        let o0_im = tw0_re * s0_im + tw0_im * s0_re;
+        outputs[j] = to_f32(o0_re);
+        outputs[j + 1] = to_f32(o0_im);
+
+        let d1_re = (mn32(fiddles[j + 2]) * left - right) * weight;
+        let d1_im = (mn32(fiddles[j + 3]) * left) * weight;
+        let s1_re = mn32(outputs[j + 2]) + d1_re;
+        let s1_im = mn32(outputs[j + 3]) + d1_im;
+        let tw1_re = mn32(twiddles[j + 2]);
+        let tw1_im = mn32(twiddles[j + 3]);
+        let o1_re = tw1_re * s1_re - tw1_im * s1_im;
+        let o1_im = tw1_re * s1_im + tw1_im * s1_re;
+        outputs[j + 2] = to_f32(o1_re);
+        outputs[j + 3] = to_f32(o1_im);
+
+        let d2_re = (mn32(fiddles[j + 4]) * left - right) * weight;
+        let d2_im = (mn32(fiddles[j + 5]) * left) * weight;
+        let s2_re = mn32(outputs[j + 4]) + d2_re;
+        let s2_im = mn32(outputs[j + 5]) + d2_im;
+        let tw2_re = mn32(twiddles[j + 4]);
+        let tw2_im = mn32(twiddles[j + 5]);
+        let o2_re = tw2_re * s2_re - tw2_im * s2_im;
+        let o2_im = tw2_re * s2_im + tw2_im * s2_re;
+        outputs[j + 4] = to_f32(o2_re);
+        outputs[j + 5] = to_f32(o2_im);
+
+        let d_idx = i * 2;
+        dft[d_idx] = to_f32(o1_re * ma + (o0_re + o2_re) * mb);
+        dft[d_idx + 1] = to_f32(o1_im * ma + (o0_im + o2_im) * mb);
+
+        i += 1;
+        j += 6;
+    }
+}
+
+#[inline(never)]
+pub fn qdft_windowed_block_f32(
+    samples: &[f32],
+    inputs: &mut [f32],
+    head: &mut usize,
+    periods: &[usize],
+    offsets: &[usize],
+    weights: &[f32],
+    fiddles: &[f32],
+    twiddles: &[f32],
+    outputs: &mut [f32],
+    dfts: &mut [f32],
+    size: usize,
+    a: f32,
+    b: f32,
+)
+    requires bounds {
+        (0 < length inputs.old)
+        × (length inputs.old ≤ 1000000000)
+        × (head.old < length inputs.old)
+        × (size ≤ 1000000)
+        × (length samples.now ≤ 100000000)
+        × (length periods.now ≡ size)
+        × (length offsets.now ≡ size)
+        × (length weights.now ≡ size)
+        × (length fiddles.now ≡ size * 6)
+        × (length twiddles.now ≡ size * 6)
+        × (length outputs.old ≡ size * 6)
+        × (length dfts.old ≡ length samples.now * (size * 2))
+    }
+    ensures kept {
+        (length inputs.new ≡ length inputs.old)
+        × (head.new < length inputs.old)
+        × (length outputs.new ≡ size * 6)
+        × (length dfts.new ≡ length samples.now * (size * 2))
+    }
+{
+    let n = samples.len();
+    let frame_len = size * 2;
+    let mut t: usize = 0;
+
+    'blk: while t < n {
+        ring_push_f32(inputs, head, samples[t]);
+        let start = t * frame_len;
+        let (_, tail) = dfts.split_at_mut(start);
+        let (frame, _) = tail.split_at_mut(frame_len);
+        qdft_windowed_step_f32(
+            inputs, *head, periods, offsets, weights, fiddles, twiddles, outputs, frame, size, a, b,
+        );
+        t += 1;
+    }
+}
+
+// ============================================================================
+// 5. Forward rectangular QDFT — f32 (single-step + coarse-grained block)
+// ============================================================================
+
+#[inline(never)]
+pub fn qdft_rect_step_f32(
+    inputs: &[f32],
+    head: usize,
+    periods: &[usize],
+    offsets: &[usize],
+    weights: &[f32],
+    fiddles: &[f32],
+    twiddles: &[f32],
+    outputs: &mut [f32],
+    dft: &mut [f32],
+    size: usize,
+)
+    requires bounds {
+        (0 < length inputs.now)
+        × (length inputs.now ≤ 1000000000)
+        × (head < length inputs.now)
+        × (size ≤ 1000000)
+        × (length periods.now ≡ size)
+        × (length offsets.now ≡ size)
+        × (length weights.now ≡ size)
+        × (length fiddles.now ≡ size * 6)
+        × (length twiddles.now ≡ size * 6)
+        × (length outputs.old ≡ size * 6)
+        × (length dft.old ≡ size * 2)
+    }
+    ensures kept {
+        (length outputs.new ≡ size * 6)
+        × (length dft.new ≡ size * 2)
+    }
+{
+    let in_len = inputs.len();
+    let mut i: usize = 0;
+    let mut j: usize = 2;
+
+    'bins: while i < size {
+        let period = periods[i];
+        let offset = offsets[i];
+        let weight = mn32(weights[i]);
+
+        let left_s = if offset < in_len && period < in_len - offset {
+            ring_get_f32(inputs, head, offset + period)
+        } else {
+            0.0_f32
+        };
+        let right_s = if offset < in_len {
+            ring_get_f32(inputs, head, offset)
+        } else {
+            0.0_f32
+        };
+        let left = mn32(left_s);
+        let right = mn32(right_s);
+
+        let d1_re = (mn32(fiddles[j]) * left - right) * weight;
+        let d1_im = (mn32(fiddles[j + 1]) * left) * weight;
+        let s1_re = mn32(outputs[j]) + d1_re;
+        let s1_im = mn32(outputs[j + 1]) + d1_im;
+        let tw1_re = mn32(twiddles[j]);
+        let tw1_im = mn32(twiddles[j + 1]);
+        let o1_re = tw1_re * s1_re - tw1_im * s1_im;
+        let o1_im = tw1_re * s1_im + tw1_im * s1_re;
+
+        let r = to_f32(o1_re);
+        let m = to_f32(o1_im);
+        outputs[j] = r;
+        outputs[j + 1] = m;
+
+        let d_idx = i * 2;
+        dft[d_idx] = r;
+        dft[d_idx + 1] = m;
+
+        i += 1;
+        j += 6;
+    }
+}
+
+#[inline(never)]
+pub fn qdft_rect_block_f32(
+    samples: &[f32],
+    inputs: &mut [f32],
+    head: &mut usize,
+    periods: &[usize],
+    offsets: &[usize],
+    weights: &[f32],
+    fiddles: &[f32],
+    twiddles: &[f32],
+    outputs: &mut [f32],
+    dfts: &mut [f32],
+    size: usize,
+)
+    requires bounds {
+        (0 < length inputs.old)
+        × (length inputs.old ≤ 1000000000)
+        × (head.old < length inputs.old)
+        × (size ≤ 1000000)
+        × (length samples.now ≤ 100000000)
+        × (length periods.now ≡ size)
+        × (length offsets.now ≡ size)
+        × (length weights.now ≡ size)
+        × (length fiddles.now ≡ size * 6)
+        × (length twiddles.now ≡ size * 6)
+        × (length outputs.old ≡ size * 6)
+        × (length dfts.old ≡ length samples.now * (size * 2))
+    }
+    ensures kept {
+        (length inputs.new ≡ length inputs.old)
+        × (head.new < length inputs.old)
+        × (length outputs.new ≡ size * 6)
+        × (length dfts.new ≡ length samples.now * (size * 2))
+    }
+{
+    let n = samples.len();
+    let frame_len = size * 2;
+    let mut t: usize = 0;
+
+    'blk: while t < n {
+        ring_push_f32(inputs, head, samples[t]);
+        let start = t * frame_len;
+        let (_, tail) = dfts.split_at_mut(start);
+        let (frame, _) = tail.split_at_mut(frame_len);
+        qdft_rect_step_f32(
+            inputs, *head, periods, offsets, weights, fiddles, twiddles, outputs, frame, size,
+        );
+        t += 1;
+    }
+}
+
+// ============================================================================
+// 6. Inverse QDFT — f32 (single-step + coarse-grained block)
+// ============================================================================
+
+#[inline(never)]
+pub fn iqdft_step_f32(twiddles: &[f32], dft: &[f32], size: usize) -> f32
+    requires bounds {
+        (size ≤ 1000000)
+        × (length twiddles.now ≡ size * 6)
+        × (length dft.now ≡ size * 2)
+    }
+{
+    let mut acc = mn32(0.0_f32);
+    let mut i: usize = 0;
+    let mut j: usize = 2;
+
+    'bins: while i < size {
+        let d_idx = i * 2;
+        let re = mn32(dft[d_idx]) * mn32(twiddles[j]) - mn32(dft[d_idx + 1]) * mn32(twiddles[j + 1]);
+        acc = acc + re;
+        i += 1;
+        j += 6;
+    }
+    to_f32(acc)
+}
+
+#[inline(never)]
+pub fn iqdft_block_f32(twiddles: &[f32], dfts: &[f32], samples: &mut [f32], size: usize)
+    requires bounds {
+        (size ≤ 1000000)
+        × (length samples.old ≤ 100000000)
+        × (length twiddles.now ≡ size * 6)
+        × (length dfts.now ≡ length samples.old * (size * 2))
+    }
+    ensures kept { length samples.new ≡ length samples.old }
+{
+    let n = samples.len();
+    let frame_len = size * 2;
+    let mut t: usize = 0;
+
+    'blk: while t < n {
+        let start = t * frame_len;
+        let (_, tail) = dfts.split_at(start);
+        let (frame, _) = tail.split_at(frame_len);
+        samples[t] = iqdft_step_f32(twiddles, frame, size);
+        t += 1;
+    }
+}
+
+#[test]
+fn test_qdft_core_basic()
+    panics_only_if { ⊤ }
+{
+    let samples = [1.0_f64, 0.5_f64];
+    let mut inputs = [0.0_f64; 5];
+    let mut head: usize = 0;
+    let periods = [4_usize, 2_usize];
+    let offsets = [0_usize, 1_usize];
+    let weights = [0.25_f64, 0.5_f64];
+    let fiddles = [
+        1.0_f64, 0.0, 1.0, 0.0, 1.0, 0.0,
+        1.0_f64, 0.0, 1.0, 0.0, 1.0, 0.0,
+    ];
+    let twiddles = [
+        1.0_f64, 0.0, 1.0, 0.0, 1.0, 0.0,
+        1.0_f64, 0.0, 1.0, 0.0, 1.0, 0.0,
+    ];
+    let mut outputs = [0.0_f64; 12];
+    let mut dfts = [0.0_f64; 8];
+    qdft_windowed_block_f64(
+        &samples, &mut inputs, &mut head, &periods, &offsets, &weights,
+        &fiddles, &twiddles, &mut outputs, &mut dfts, 2, 0.5_f64, -0.25_f64,
+    );
+    assert!(head == 2);
+    let mut y = [0.0_f64; 2];
+    iqdft_block_f64(&twiddles, &dfts, &mut y, 2);
+    assert!(y[0] == 0.0_f64);
+
+    let mut inputs_r = [0.0_f64; 5];
+    let mut head_r: usize = 0;
+    let mut outputs_r = [0.0_f64; 12];
+    let mut dfts_r = [0.0_f64; 8];
+    qdft_rect_block_f64(
+        &samples, &mut inputs_r, &mut head_r, &periods, &offsets, &weights,
+        &fiddles, &twiddles, &mut outputs_r, &mut dfts_r, 2,
+    );
+    assert!(dfts_r[0] == 0.25_f64);
+
+    let samples32 = [1.0_f32, 0.5_f32];
+    let mut inputs32 = [0.0_f32; 5];
+    let mut head32: usize = 0;
+    let weights32 = [0.25_f32, 0.5_f32];
+    let fiddles32 = [
+        1.0_f32, 0.0, 1.0, 0.0, 1.0, 0.0,
+        1.0_f32, 0.0, 1.0, 0.0, 1.0, 0.0,
+    ];
+    let twiddles32 = [
+        1.0_f32, 0.0, 1.0, 0.0, 1.0, 0.0,
+        1.0_f32, 0.0, 1.0, 0.0, 1.0, 0.0,
+    ];
+    let mut outputs32 = [0.0_f32; 12];
+    let mut dfts32 = [0.0_f32; 8];
+    qdft_windowed_block_f32(
+        &samples32, &mut inputs32, &mut head32, &periods, &offsets, &weights32,
+        &fiddles32, &twiddles32, &mut outputs32, &mut dfts32, 2, 0.5_f32, -0.25_f32,
+    );
+    let mut y32 = [0.0_f32; 2];
+    iqdft_block_f32(&twiddles32, &dfts32, &mut y32, 2);
+    assert!(y32[0] == 0.0_f32);
+}

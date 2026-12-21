@@ -1,0 +1,32 @@
+load("@rattle//bazel:rules.bzl", "rattle_exports", "rattle_join", "rattle_library")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+rattle_library(
+    name = "qdft_bridge",
+    deps = [
+        "//qdft/opt_qdft",
+        "//qdft/qdft_core",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_exports(
+    name = "exports",
+    crate = ":qdft_bridge",
+)
+
+cc_binary(
+    name = "image",
+    linkshared = True,
+    linkopts = ["-fuse-ld=bfd"],
+    tags = ["manual"],
+    deps = [":exports"],
+)
+
+rattle_join(
+    name = "libqdft_rattle.so",
+    crate = ":qdft_bridge",
+    image = ":image",
+    o3 = True,
+    whole_program = True,
+)

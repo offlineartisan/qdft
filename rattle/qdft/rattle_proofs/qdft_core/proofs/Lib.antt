@@ -1,0 +1,14 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Theorems
+
+pub from Rattle.qdft_core.crate.proofs.Theorems use
+    cmul_norm_multiplicative, hamming_3tap_endpoint_pedestal, hamming_3tap_peak_weights_sum_one,
+    hann_3tap_endpoint_null, hann_3tap_peak_weights_sum_one, mirrored_ring_read_equiv,
+    ring_idx_lt, ring_idx_mod, ring_next_lt, ring_next_mod, sliding_dft_telescoping_im,
+    sliding_dft_telescoping_re, unit_twiddle_preserves_norm, window_3tap_linear
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from native.List use elements, lengths
+
+pub ruleset default_tactic = (with_elements, elements, lengths)

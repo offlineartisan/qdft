@@ -1,0 +1,124 @@
+-- Exact rational (ℚ) and natural (ℕ) specifications for Constant-Q Sliding DFT (QDFT):
+--   1. Complex arithmetic and squared norm |z|^2 over ℚ
+--   2. Sliding-DFT window sum and geometric twiddle powers over ℚ
+--   3. Frequency-domain 3-tap cosine-family windowing (Hann & Hamming) over ℚ
+--   4. Circular ring-buffer wrap indexing over ℕ
+
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleGenerated.Prelude use Bool, List, cond, eqb, leb, length, ◌+◌, ◌-◌, ◌<◌, ◌≡◌
+from native.List use get_or
+from reals.Rational.Rat use ℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌/◌ as ◌/ℚ◌
+
+-- ============================================================================
+-- 1. Complex numbers as pairs (re, im) over ℚ
+-- ============================================================================
+
+abbrev pub cmul_re : ℚ → ℚ → ℚ → ℚ → ℚ
+cmul_re ar ai br bi = ar *ℚ br -ℚ ai *ℚ bi
+
+abbrev pub cmul_im : ℚ → ℚ → ℚ → ℚ → ℚ
+cmul_im ar ai br bi = ar *ℚ bi +ℚ ai *ℚ br
+
+abbrev pub cnorm_q : ℚ → ℚ → ℚ
+cnorm_q re im = re *ℚ re +ℚ im *ℚ im
+
+abbrev pub IsUnitMod : ℚ → ℚ → Type 0
+IsUnitMod wr wi = cnorm_q wr wi ≡ 𝟙
+
+-- Complex integer powers u^k = (cpow_re ur ui k, cpow_im ur ui k)
+abbrev pub cpow : ℚ → ℚ → ℕ → ℚ × ℚ
+cpow _ _ zero = (𝟙, 𝟘)
+cpow ur ui (suc k) =
+    let prev = cpow ur ui k in
+    (cmul_re ur ui prev.0 prev.1, cmul_im ur ui prev.0 prev.1)
+
+abbrev pub cpow_re : ℚ → ℚ → ℕ → ℚ
+cpow_re ur ui k = (cpow ur ui k).0
+
+abbrev pub cpow_im : ℚ → ℚ → ℕ → ℚ
+cpow_im ur ui k = (cpow ur ui k).1
+
+-- ============================================================================
+-- 2. Sliding-DFT window sum over real signal x : ℕ → ℚ
+--    S(x, P) = sum_{j=0}^{P-1} x(j) * u^j
+-- ============================================================================
+
+abbrev pub sdft_sum_re : (ℕ → ℚ) → ℚ → ℚ → ℕ → ℚ
+sdft_sum_re _ _ _ zero = 𝟘
+sdft_sum_re x ur ui (suc n) = sdft_sum_re x ur ui n +ℚ x n *ℚ cpow_re ur ui n
+
+abbrev pub sdft_sum_im : (ℕ → ℚ) → ℚ → ℚ → ℕ → ℚ
+sdft_sum_im _ _ _ zero = 𝟘
+sdft_sum_im x ur ui (suc n) = sdft_sum_im x ur ui n +ℚ x n *ℚ cpow_im ur ui n
+
+abbrev pub shift_sig : (ℕ → ℚ) → ℕ → ℚ
+shift_sig x k = x (suc k)
+
+-- One sliding-DFT recurrence step: w * (s + (f * x_new - x_old))
+abbrev pub sdft_step_re : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+sdft_step_re wr wi fr fi sr si x_new x_old =
+    cmul_re wr wi (sr +ℚ (fr *ℚ x_new -ℚ x_old)) (si +ℚ fr *ℚ 𝟘 +ℚ fi *ℚ x_new)
+
+abbrev pub sdft_step_im : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+sdft_step_im wr wi fr fi sr si x_new x_old =
+    cmul_im wr wi (sr +ℚ (fr *ℚ x_new -ℚ x_old)) (si +ℚ fr *ℚ 𝟘 +ℚ fi *ℚ x_new)
+
+-- ============================================================================
+-- 3. Cosine-family 3-tap frequency-domain windowing (Hann & Hamming) over ℚ
+--    dft = z1 * a + (z0 + z2) * b
+-- ============================================================================
+
+abbrev pub q2 : ℚ
+q2 = 𝟙 +ℚ 𝟙
+
+abbrev pub q4 : ℚ
+q4 = q2 *ℚ q2
+
+abbrev pub q5 : ℚ
+q5 = q4 +ℚ 𝟙
+
+abbrev pub q10 : ℚ
+q10 = q2 *ℚ q5
+
+abbrev pub q23 : ℚ
+q23 = q2 *ℚ q10 +ℚ q2 +ℚ 𝟙
+
+abbrev pub q25 : ℚ
+q25 = q5 *ℚ q5
+
+abbrev pub q27 : ℚ
+q27 = q23 +ℚ q4
+
+abbrev pub q50 : ℚ
+q50 = q2 *ℚ q25
+
+abbrev pub q100 : ℚ
+q100 = q2 *ℚ q50
+
+abbrev pub hann_a : ℚ
+hann_a = 𝟙 /ℚ q2
+
+abbrev pub hann_b : ℚ
+hann_b = (𝟘 -ℚ 𝟙) /ℚ q4
+
+abbrev pub hamming_a : ℚ
+hamming_a = q27 /ℚ q50
+
+abbrev pub hamming_b : ℚ
+hamming_b = (𝟘 -ℚ q23) /ℚ q100
+
+abbrev pub window_3tap : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+window_3tap a b z0 z1 z2 = z1 *ℚ a +ℚ (z0 +ℚ z2) *ℚ b
+
+-- ============================================================================
+-- 4. Circular ring-buffer wrap indexing over ℕ
+-- ============================================================================
+
+abbrev pub ring_next : ℕ → ℕ → ℕ
+ring_next head len = cond (eqb (head + 1) len) 0 (head + 1)
+
+abbrev pub ring_idx : ℕ → ℕ → ℕ → ℕ
+ring_idx head pos len = cond (leb len (head + pos)) (head + pos - len) (head + pos)
+
+abbrev pub AllLt : List ℕ → ℕ → Type 0
+AllLt xs bound = (i : ℕ) → i < length xs → get_or xs i 0 < bound

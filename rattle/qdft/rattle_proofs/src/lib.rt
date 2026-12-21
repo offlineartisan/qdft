@@ -1,0 +1,374 @@
+#![targets("x86_64-linux")]
+
+use opt_qdft::{
+    opt_iqdft_block_f32, opt_iqdft_block_f64, opt_qdft_rect_block_f32, opt_qdft_rect_block_f64,
+    opt_qdft_windowed_block_f32, opt_qdft_windowed_block_f64,
+};
+use qdft_core::{
+    iqdft_block_f32, iqdft_block_f64, qdft_rect_block_f32, qdft_rect_block_f64,
+    qdft_windowed_block_f32, qdft_windowed_block_f64,
+};
+
+// ============================================================================
+// Stage 3 baseline (`qdft_core`) extern "C" exports
+// ============================================================================
+
+#[unsafe(no_mangle)]
+pub extern "C" fn qdft_base_windowed_block_f64(
+    samples: &[f64],
+    inputs: &mut [f64],
+    head: &mut usize,
+    periods: &[usize],
+    offsets: &[usize],
+    weights: &[f64],
+    fiddles: &[f64],
+    twiddles: &[f64],
+    outputs: &mut [f64],
+    dfts: &mut [f64],
+    size: usize,
+    a: f64,
+    b: f64,
+) {
+    let in_len = inputs.len();
+    if in_len > 0
+        && in_len <= 1000000000
+        && *head < in_len
+        && size <= 1000000
+        && samples.len() <= 100000000
+        && periods.len() == size
+        && offsets.len() == size
+        && weights.len() == size
+        && fiddles.len() == size * 6
+        && twiddles.len() == size * 6
+        && outputs.len() == size * 6
+        && dfts.len() == samples.len() * (size * 2)
+    {
+        qdft_windowed_block_f64(
+            samples, inputs, head, periods, offsets, weights, fiddles, twiddles, outputs, dfts,
+            size, a, b,
+        );
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn qdft_base_rect_block_f64(
+    samples: &[f64],
+    inputs: &mut [f64],
+    head: &mut usize,
+    periods: &[usize],
+    offsets: &[usize],
+    weights: &[f64],
+    fiddles: &[f64],
+    twiddles: &[f64],
+    outputs: &mut [f64],
+    dfts: &mut [f64],
+    size: usize,
+) {
+    let in_len = inputs.len();
+    if in_len > 0
+        && in_len <= 1000000000
+        && *head < in_len
+        && size <= 1000000
+        && samples.len() <= 100000000
+        && periods.len() == size
+        && offsets.len() == size
+        && weights.len() == size
+        && fiddles.len() == size * 6
+        && twiddles.len() == size * 6
+        && outputs.len() == size * 6
+        && dfts.len() == samples.len() * (size * 2)
+    {
+        qdft_rect_block_f64(
+            samples, inputs, head, periods, offsets, weights, fiddles, twiddles, outputs, dfts,
+            size,
+        );
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn qdft_base_iqdft_block_f64(
+    twiddles: &[f64],
+    dfts: &[f64],
+    samples: &mut [f64],
+    size: usize,
+) {
+    if size <= 1000000
+        && samples.len() <= 100000000
+        && twiddles.len() == size * 6
+        && dfts.len() == samples.len() * (size * 2)
+    {
+        iqdft_block_f64(twiddles, dfts, samples, size);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn qdft_base_windowed_block_f32(
+    samples: &[f32],
+    inputs: &mut [f32],
+    head: &mut usize,
+    periods: &[usize],
+    offsets: &[usize],
+    weights: &[f32],
+    fiddles: &[f32],
+    twiddles: &[f32],
+    outputs: &mut [f32],
+    dfts: &mut [f32],
+    size: usize,
+    a: f32,
+    b: f32,
+) {
+    let in_len = inputs.len();
+    if in_len > 0
+        && in_len <= 1000000000
+        && *head < in_len
+        && size <= 1000000
+        && samples.len() <= 100000000
+        && periods.len() == size
+        && offsets.len() == size
+        && weights.len() == size
+        && fiddles.len() == size * 6
+        && twiddles.len() == size * 6
+        && outputs.len() == size * 6
+        && dfts.len() == samples.len() * (size * 2)
+    {
+        qdft_windowed_block_f32(
+            samples, inputs, head, periods, offsets, weights, fiddles, twiddles, outputs, dfts,
+            size, a, b,
+        );
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn qdft_base_rect_block_f32(
+    samples: &[f32],
+    inputs: &mut [f32],
+    head: &mut usize,
+    periods: &[usize],
+    offsets: &[usize],
+    weights: &[f32],
+    fiddles: &[f32],
+    twiddles: &[f32],
+    outputs: &mut [f32],
+    dfts: &mut [f32],
+    size: usize,
+) {
+    let in_len = inputs.len();
+    if in_len > 0
+        && in_len <= 1000000000
+        && *head < in_len
+        && size <= 1000000
+        && samples.len() <= 100000000
+        && periods.len() == size
+        && offsets.len() == size
+        && weights.len() == size
+        && fiddles.len() == size * 6
+        && twiddles.len() == size * 6
+        && outputs.len() == size * 6
+        && dfts.len() == samples.len() * (size * 2)
+    {
+        qdft_rect_block_f32(
+            samples, inputs, head, periods, offsets, weights, fiddles, twiddles, outputs, dfts,
+            size,
+        );
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn qdft_base_iqdft_block_f32(
+    twiddles: &[f32],
+    dfts: &[f32],
+    samples: &mut [f32],
+    size: usize,
+) {
+    if size <= 1000000
+        && samples.len() <= 100000000
+        && twiddles.len() == size * 6
+        && dfts.len() == samples.len() * (size * 2)
+    {
+        iqdft_block_f32(twiddles, dfts, samples, size);
+    }
+}
+
+// ============================================================================
+// Stage 4 optimized (`opt_qdft`) extern "C" exports
+// ============================================================================
+
+#[unsafe(no_mangle)]
+pub extern "C" fn qdft_opt_windowed_block_f64(
+    samples: &[f64],
+    inputs_mirrored: &mut [f64],
+    head: &mut usize,
+    pos_left: &[usize],
+    pos_right: &[usize],
+    weights: &[f64],
+    fid_soa: &[f64],
+    tw_soa: &[f64],
+    out_soa: &mut [f64],
+    dfts: &mut [f64],
+    size: usize,
+    in_len: usize,
+    a: f64,
+    b: f64,
+) {
+    if in_len > 0
+        && in_len <= 1000000000
+        && inputs_mirrored.len() == in_len * 2
+        && *head < in_len
+        && size <= 1000000
+        && samples.len() <= 100000000
+        && pos_left.len() == size
+        && pos_right.len() == size
+        && weights.len() == size
+        && fid_soa.len() == size * 6
+        && tw_soa.len() == size * 6
+        && out_soa.len() == size * 6
+        && dfts.len() == samples.len() * (size * 2)
+    {
+        opt_qdft_windowed_block_f64(
+            samples, inputs_mirrored, head, pos_left, pos_right, weights, fid_soa, tw_soa,
+            out_soa, dfts, size, in_len, a, b,
+        );
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn qdft_opt_rect_block_f64(
+    samples: &[f64],
+    inputs_mirrored: &mut [f64],
+    head: &mut usize,
+    pos_left: &[usize],
+    pos_right: &[usize],
+    weights: &[f64],
+    fid_soa: &[f64],
+    tw_soa: &[f64],
+    out_soa: &mut [f64],
+    dfts: &mut [f64],
+    size: usize,
+    in_len: usize,
+) {
+    if in_len > 0
+        && in_len <= 1000000000
+        && inputs_mirrored.len() == in_len * 2
+        && *head < in_len
+        && size <= 1000000
+        && samples.len() <= 100000000
+        && pos_left.len() == size
+        && pos_right.len() == size
+        && weights.len() == size
+        && fid_soa.len() == size * 6
+        && tw_soa.len() == size * 6
+        && out_soa.len() == size * 6
+        && dfts.len() == samples.len() * (size * 2)
+    {
+        opt_qdft_rect_block_f64(
+            samples, inputs_mirrored, head, pos_left, pos_right, weights, fid_soa, tw_soa,
+            out_soa, dfts, size, in_len,
+        );
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn qdft_opt_iqdft_block_f64(
+    tw1_interleaved: &[f64],
+    dfts: &[f64],
+    samples: &mut [f64],
+    size: usize,
+) {
+    if size <= 1000000
+        && samples.len() <= 100000000
+        && tw1_interleaved.len() == size * 2
+        && dfts.len() == samples.len() * (size * 2)
+    {
+        opt_iqdft_block_f64(tw1_interleaved, dfts, samples, size);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn qdft_opt_windowed_block_f32(
+    samples: &[f32],
+    inputs_mirrored: &mut [f32],
+    head: &mut usize,
+    pos_left: &[usize],
+    pos_right: &[usize],
+    weights: &[f32],
+    fid_soa: &[f32],
+    tw_soa: &[f32],
+    out_soa: &mut [f32],
+    dfts: &mut [f32],
+    size: usize,
+    in_len: usize,
+    a: f32,
+    b: f32,
+) {
+    if in_len > 0
+        && in_len <= 1000000000
+        && inputs_mirrored.len() == in_len * 2
+        && *head < in_len
+        && size <= 1000000
+        && samples.len() <= 100000000
+        && pos_left.len() == size
+        && pos_right.len() == size
+        && weights.len() == size
+        && fid_soa.len() == size * 6
+        && tw_soa.len() == size * 6
+        && out_soa.len() == size * 6
+        && dfts.len() == samples.len() * (size * 2)
+    {
+        opt_qdft_windowed_block_f32(
+            samples, inputs_mirrored, head, pos_left, pos_right, weights, fid_soa, tw_soa,
+            out_soa, dfts, size, in_len, a, b,
+        );
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn qdft_opt_rect_block_f32(
+    samples: &[f32],
+    inputs_mirrored: &mut [f32],
+    head: &mut usize,
+    pos_left: &[usize],
+    pos_right: &[usize],
+    weights: &[f32],
+    fid_soa: &[f32],
+    tw_soa: &[f32],
+    out_soa: &mut [f32],
+    dfts: &mut [f32],
+    size: usize,
+    in_len: usize,
+) {
+    if in_len > 0
+        && in_len <= 1000000000
+        && inputs_mirrored.len() == in_len * 2
+        && *head < in_len
+        && size <= 1000000
+        && samples.len() <= 100000000
+        && pos_left.len() == size
+        && pos_right.len() == size
+        && weights.len() == size
+        && fid_soa.len() == size * 6
+        && tw_soa.len() == size * 6
+        && out_soa.len() == size * 6
+        && dfts.len() == samples.len() * (size * 2)
+    {
+        opt_qdft_rect_block_f32(
+            samples, inputs_mirrored, head, pos_left, pos_right, weights, fid_soa, tw_soa,
+            out_soa, dfts, size, in_len,
+        );
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn qdft_opt_iqdft_block_f32(
+    tw1_interleaved: &[f32],
+    dfts: &[f32],
+    samples: &mut [f32],
+    size: usize,
+) {
+    if size <= 1000000
+        && samples.len() <= 100000000
+        && tw1_interleaved.len() == size * 2
+        && dfts.len() == samples.len() * (size * 2)
+    {
+        opt_iqdft_block_f32(tw1_interleaved, dfts, samples, size);
+    }
+}

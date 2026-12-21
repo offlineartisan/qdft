@@ -1,0 +1,149 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.opt_qdft.crate.given use
+    all_lt-given, iqdft_4frames_f32-given, iqdft_4frames_f64-given, opt_iqdft_block_f32-given,
+    opt_iqdft_block_f64-given, opt_qdft_rect_block_f32-given, opt_qdft_rect_block_f64-given,
+    opt_qdft_windowed_block_f32-given, opt_qdft_windowed_block_f64-given
+from RattleGenerated.Prelude use length, ℕ, ◌*◌, ◌-◌, ◌<◌, ◌≤◌, ◌≡◌
+from native.List use get_or
+
+abbrev pub all_lt {𝓁} : all_lt-given {𝓁, _}
+all_lt = record {
+  chk = λ now.
+      (now.i ≤ now.n)
+      × ((k : ℕ) → k < now.i → get_or now.xs.now k 0 < now.bound);
+  chk-measure = λ now. now.n - now.i;
+}
+
+abbrev pub opt_qdft_windowed_block_f64 {𝓁} : opt_qdft_windowed_block_f64-given {𝓁, _}
+opt_qdft_windowed_block_f64 = record {
+  blk = λ now.
+      (now.t ≤ now.n)
+      × (now.h < now.in_len)
+      × (length now.inputs_mirrored.old ≡ now.in_len * 2)
+      × (length now.out_aosoa.old ≡ now.size * 6)
+      × (length now.dfts.old ≡ now.n * (now.size * 2));
+  blk-measure = λ now. now.n - now.t;
+  simd = λ now.
+      (now.i ≤ now.size)
+      × (length now.out_aosoa.old ≡ now.size * 6)
+      × (length now.dfts.old ≡ now.n * (now.size * 2));
+  simd-measure = λ now. now.size - now.i;
+  tail = λ now.
+      (now.i ≤ now.size)
+      × (length now.out_aosoa.old ≡ now.size * 6)
+      × (length now.dfts.old ≡ now.n * (now.size * 2));
+  tail-measure = λ now. now.size - now.i;
+}
+
+abbrev pub opt_qdft_rect_block_f64 {𝓁} : opt_qdft_rect_block_f64-given {𝓁, _}
+opt_qdft_rect_block_f64 = record {
+  blk = λ now.
+      (now.t ≤ now.n)
+      × (now.h < now.in_len)
+      × (length now.inputs_mirrored.old ≡ now.in_len * 2)
+      × (length now.out_aosoa.old ≡ now.size * 6)
+      × (length now.dfts.old ≡ now.n * (now.size * 2));
+  blk-measure = λ now. now.n - now.t;
+  simd = λ now.
+      (now.i ≤ now.size)
+      × (length now.out_aosoa.old ≡ now.size * 6)
+      × (length now.dfts.old ≡ now.n * (now.size * 2));
+  simd-measure = λ now. now.size - now.i;
+  tail = λ now.
+      (now.i ≤ now.size)
+      × (length now.out_aosoa.old ≡ now.size * 6)
+      × (length now.dfts.old ≡ now.n * (now.size * 2));
+  tail-measure = λ now. now.size - now.i;
+}
+
+abbrev pub iqdft_4frames_f64 {𝓁} : iqdft_4frames_f64-given {𝓁, _}
+iqdft_4frames_f64 = record {
+  bins4 = λ now. now.off ≤ now.frame_len;
+  bins4-measure = λ now. now.frame_len - now.off;
+  tail4 = λ now. now.off ≤ now.frame_len;
+  tail4-measure = λ now. now.frame_len - now.off;
+}
+
+abbrev pub iqdft_4frames_f32 {𝓁} : iqdft_4frames_f32-given {𝓁, _}
+iqdft_4frames_f32 = record {
+  bins4 = λ now. now.off ≤ now.frame_len;
+  bins4-measure = λ now. now.frame_len - now.off;
+  tail4 = λ now. now.off ≤ now.frame_len;
+  tail4-measure = λ now. now.frame_len - now.off;
+}
+
+abbrev pub opt_iqdft_block_f64 {𝓁} : opt_iqdft_block_f64-given {𝓁, _}
+opt_iqdft_block_f64 = record {
+  blk4 = λ now.
+      (now.t ≤ now.n)
+      × (length now.samples.old ≡ now.n);
+  blk4-measure = λ now. now.n - now.t;
+  blk1 = λ now.
+      (now.t ≤ now.n)
+      × (length now.samples.old ≡ now.n);
+  blk1-measure = λ now. now.n - now.t;
+  bins1 = λ now. now.off ≤ now.frame_len;
+  bins1-measure = λ now. now.frame_len - now.off;
+  tail1 = λ now. now.off ≤ now.frame_len;
+  tail1-measure = λ now. now.frame_len - now.off;
+}
+
+abbrev pub opt_qdft_windowed_block_f32 {𝓁} : opt_qdft_windowed_block_f32-given {𝓁, _}
+opt_qdft_windowed_block_f32 = record {
+  blk = λ now.
+      (now.t ≤ now.n)
+      × (now.h < now.in_len)
+      × (length now.inputs_mirrored.old ≡ now.in_len * 2)
+      × (length now.out_aosoa.old ≡ now.size * 6)
+      × (length now.dfts.old ≡ now.n * (now.size * 2));
+  blk-measure = λ now. now.n - now.t;
+  simd = λ now.
+      (now.i ≤ now.size)
+      × (length now.out_aosoa.old ≡ now.size * 6)
+      × (length now.dfts.old ≡ now.n * (now.size * 2));
+  simd-measure = λ now. now.size - now.i;
+  tail = λ now.
+      (now.i ≤ now.size)
+      × (length now.out_aosoa.old ≡ now.size * 6)
+      × (length now.dfts.old ≡ now.n * (now.size * 2));
+  tail-measure = λ now. now.size - now.i;
+}
+
+abbrev pub opt_qdft_rect_block_f32 {𝓁} : opt_qdft_rect_block_f32-given {𝓁, _}
+opt_qdft_rect_block_f32 = record {
+  blk = λ now.
+      (now.t ≤ now.n)
+      × (now.h < now.in_len)
+      × (length now.inputs_mirrored.old ≡ now.in_len * 2)
+      × (length now.out_aosoa.old ≡ now.size * 6)
+      × (length now.dfts.old ≡ now.n * (now.size * 2));
+  blk-measure = λ now. now.n - now.t;
+  simd = λ now.
+      (now.i ≤ now.size)
+      × (length now.out_aosoa.old ≡ now.size * 6)
+      × (length now.dfts.old ≡ now.n * (now.size * 2));
+  simd-measure = λ now. now.size - now.i;
+  tail = λ now.
+      (now.i ≤ now.size)
+      × (length now.out_aosoa.old ≡ now.size * 6)
+      × (length now.dfts.old ≡ now.n * (now.size * 2));
+  tail-measure = λ now. now.size - now.i;
+}
+
+abbrev pub opt_iqdft_block_f32 {𝓁} : opt_iqdft_block_f32-given {𝓁, _}
+opt_iqdft_block_f32 = record {
+  blk4 = λ now.
+      (now.t ≤ now.n)
+      × (length now.samples.old ≡ now.n);
+  blk4-measure = λ now. now.n - now.t;
+  blk1 = λ now.
+      (now.t ≤ now.n)
+      × (length now.samples.old ≡ now.n);
+  blk1-measure = λ now. now.n - now.t;
+  bins1 = λ now. now.off ≤ now.frame_len;
+  bins1-measure = λ now. now.frame_len - now.off;
+  tail1 = λ now. now.off ≤ now.frame_len;
+  tail1-measure = λ now. now.frame_len - now.off;
+}

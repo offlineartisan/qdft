@@ -1,0 +1,299 @@
+{
+  "slug": "qdft",
+  "timestamp_utc": "2026-12-21T15:13:36.512635+00:00",
+  "cpu_pinned": 0,
+  "cpu_model": "AMD Ryzen 9 7900X3D 12-Core Processor",
+  "platform": "Linux-7.3.6-11-omarchy-x86_64-with-glibc2.44",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "git_commit": "14de1df4f05202a6ff4996af5f0cdbc3d378bc7e",
+  "rounds": 21,
+  "seed": 20261221,
+  "verify_52_goldens_0ulp_hashes": {
+    "gedk-rust-orig": "fe43f349f1d7369b",
+    "gedk-rattle-opt": "fe43f349f1d7369b",
+    "gedk-rust-backport": "fe43f349f1d7369b"
+  },
+  "orig_snapshot_sha256": "35789410e2c66a62ea3279f05669feb02232d46a74e8bad7e904571dc79952a6",
+  "rattle_so_sha256": "4dc88f594ab247da778314363a0a9e6d7cb799d88a8acaf29912daf08c8939fb",
+  "summary": {
+    "44k1_hann_f64_qdft": {
+      "block_len": 1024,
+      "n_bins": 211,
+      "variants": {
+        "gedk-rust-orig": {
+          "median_us": 2108.551,
+          "p99_us": 2457.878,
+          "min_us": 1850.006,
+          "max_us": 2457.878,
+          "ns_per_bin": 9.759
+        },
+        "gedk-rattle-opt": {
+          "median_us": 995.508,
+          "p99_us": 1140.258,
+          "min_us": 549.774,
+          "max_us": 1140.258,
+          "ns_per_bin": 4.607
+        },
+        "gedk-rust-backport": {
+          "median_us": 1198.735,
+          "p99_us": 1528.254,
+          "min_us": 803.508,
+          "max_us": 1528.254,
+          "ns_per_bin": 5.548
+        }
+      },
+      "rattle_speedup_vs_orig": 2.118,
+      "backport_speedup_vs_orig": 1.759,
+      "rattle_vs_backport": 1.204,
+      "backport_capture_pct": 81.7
+    },
+    "44k1_hann_f64_iqdft": {
+      "block_len": 1024,
+      "n_bins": 211,
+      "variants": {
+        "gedk-rust-orig": {
+          "median_us": 226.194,
+          "p99_us": 298.787,
+          "min_us": 168.041,
+          "max_us": 298.787,
+          "ns_per_bin": 1.047
+        },
+        "gedk-rattle-opt": {
+          "median_us": 130.271,
+          "p99_us": 195.337,
+          "min_us": 83.868,
+          "max_us": 195.337,
+          "ns_per_bin": 0.603
+        },
+        "gedk-rust-backport": {
+          "median_us": 160.227,
+          "p99_us": 283.537,
+          "min_us": 103.299,
+          "max_us": 283.537,
+          "ns_per_bin": 0.742
+        }
+      },
+      "rattle_speedup_vs_orig": 1.736,
+      "backport_speedup_vs_orig": 1.412,
+      "rattle_vs_backport": 1.23,
+      "backport_capture_pct": 68.8
+    },
+    "44k1_hann_f64_e2e": {
+      "block_len": 1024,
+      "n_bins": 211,
+      "variants": {
+        "gedk-rust-orig": {
+          "median_us": 2491.654,
+          "p99_us": 2724.572,
+          "min_us": 1978.324,
+          "max_us": 2724.572,
+          "ns_per_bin": 11.532
+        },
+        "gedk-rattle-opt": {
+          "median_us": 1079.452,
+          "p99_us": 1384.417,
+          "min_us": 858.362,
+          "max_us": 1384.417,
+          "ns_per_bin": 4.996
+        },
+        "gedk-rust-backport": {
+          "median_us": 1159.002,
+          "p99_us": 1569.218,
+          "min_us": 932.659,
+          "max_us": 1569.218,
+          "ns_per_bin": 5.364
+        }
+      },
+      "rattle_speedup_vs_orig": 2.308,
+      "backport_speedup_vs_orig": 2.15,
+      "rattle_vs_backport": 1.074,
+      "backport_capture_pct": 94.4
+    },
+    "44k1_rect_f64_qdft": {
+      "block_len": 1024,
+      "n_bins": 211,
+      "variants": {
+        "gedk-rust-orig": {
+          "median_us": 1173.992,
+          "p99_us": 1587.654,
+          "min_us": 1026.558,
+          "max_us": 1587.654,
+          "ns_per_bin": 5.434
+        },
+        "gedk-rattle-opt": {
+          "median_us": 713.328,
+          "p99_us": 928.48,
+          "min_us": 461.712,
+          "max_us": 928.48,
+          "ns_per_bin": 3.301
+        },
+        "gedk-rust-backport": {
+          "median_us": 703.891,
+          "p99_us": 828.554,
+          "min_us": 458.288,
+          "max_us": 828.554,
+          "ns_per_bin": 3.258
+        }
+      },
+      "rattle_speedup_vs_orig": 1.646,
+      "backport_speedup_vs_orig": 1.668,
+      "rattle_vs_backport": 0.987,
+      "backport_capture_pct": 102.0
+    },
+    "44k1_rect_f64_iqdft": {
+      "block_len": 1024,
+      "n_bins": 211,
+      "variants": {
+        "gedk-rust-orig": {
+          "median_us": 252.183,
+          "p99_us": 367.78,
+          "min_us": 225.381,
+          "max_us": 367.78,
+          "ns_per_bin": 1.167
+        },
+        "gedk-rattle-opt": {
+          "median_us": 121.51,
+          "p99_us": 188.785,
+          "min_us": 71.082,
+          "max_us": 188.785,
+          "ns_per_bin": 0.562
+        },
+        "gedk-rust-backport": {
+          "median_us": 110.918,
+          "p99_us": 161.238,
+          "min_us": 109.49,
+          "max_us": 161.238,
+          "ns_per_bin": 0.513
+        }
+      },
+      "rattle_speedup_vs_orig": 2.075,
+      "backport_speedup_vs_orig": 2.274,
+      "rattle_vs_backport": 0.913,
+      "backport_capture_pct": 108.1
+    },
+    "8k_compact_hann_f64_qdft": {
+      "block_len": 1024,
+      "n_bins": 64,
+      "variants": {
+        "gedk-rust-orig": {
+          "median_us": 533.359,
+          "p99_us": 946.211,
+          "min_us": 428.743,
+          "max_us": 946.211,
+          "ns_per_bin": 8.138
+        },
+        "gedk-rattle-opt": {
+          "median_us": 196.926,
+          "p99_us": 284.773,
+          "min_us": 120.863,
+          "max_us": 284.773,
+          "ns_per_bin": 3.005
+        },
+        "gedk-rust-backport": {
+          "median_us": 211.28,
+          "p99_us": 304.402,
+          "min_us": 202.243,
+          "max_us": 304.402,
+          "ns_per_bin": 3.224
+        }
+      },
+      "rattle_speedup_vs_orig": 2.708,
+      "backport_speedup_vs_orig": 2.524,
+      "rattle_vs_backport": 1.073,
+      "backport_capture_pct": 95.7
+    },
+    "8k_compact_hann_f64_iqdft": {
+      "block_len": 1024,
+      "n_bins": 64,
+      "variants": {
+        "gedk-rust-orig": {
+          "median_us": 61.734,
+          "p99_us": 100.67,
+          "min_us": 59.691,
+          "max_us": 100.67,
+          "ns_per_bin": 0.942
+        },
+        "gedk-rattle-opt": {
+          "median_us": 47.187,
+          "p99_us": 72.452,
+          "min_us": 21.775,
+          "max_us": 72.452,
+          "ns_per_bin": 0.72
+        },
+        "gedk-rust-backport": {
+          "median_us": 44.293,
+          "p99_us": 70.007,
+          "min_us": 19.141,
+          "max_us": 70.007,
+          "ns_per_bin": 0.676
+        }
+      },
+      "rattle_speedup_vs_orig": 1.308,
+      "backport_speedup_vs_orig": 1.394,
+      "rattle_vs_backport": 0.939,
+      "backport_capture_pct": 119.9
+    },
+    "8k_compact_hann_f32f32_qdft": {
+      "block_len": 1024,
+      "n_bins": 64,
+      "variants": {
+        "gedk-rust-orig": {
+          "median_us": 506.788,
+          "p99_us": 634.429,
+          "min_us": 444.181,
+          "max_us": 634.429,
+          "ns_per_bin": 7.733
+        },
+        "gedk-rattle-opt": {
+          "median_us": 135.003,
+          "p99_us": 199.514,
+          "min_us": 73.72,
+          "max_us": 199.514,
+          "ns_per_bin": 2.06
+        },
+        "gedk-rust-backport": {
+          "median_us": 140.786,
+          "p99_us": 213.661,
+          "min_us": 76.528,
+          "max_us": 213.661,
+          "ns_per_bin": 2.148
+        }
+      },
+      "rattle_speedup_vs_orig": 3.754,
+      "backport_speedup_vs_orig": 3.6,
+      "rattle_vs_backport": 1.043,
+      "backport_capture_pct": 98.4
+    },
+    "8k_compact_hann_f32f32_iqdft": {
+      "block_len": 1024,
+      "n_bins": 64,
+      "variants": {
+        "gedk-rust-orig": {
+          "median_us": 68.447,
+          "p99_us": 97.392,
+          "min_us": 44.653,
+          "max_us": 97.392,
+          "ns_per_bin": 1.044
+        },
+        "gedk-rattle-opt": {
+          "median_us": 39.221,
+          "p99_us": 39.5,
+          "min_us": 13.917,
+          "max_us": 39.5,
+          "ns_per_bin": 0.598
+        },
+        "gedk-rust-backport": {
+          "median_us": 25.671,
+          "p99_us": 38.629,
+          "min_us": 12.947,
+          "max_us": 38.629,
+          "ns_per_bin": 0.392
+        }
+      },
+      "rattle_speedup_vs_orig": 1.745,
+      "backport_speedup_vs_orig": 2.666,
+      "rattle_vs_backport": 0.655,
+      "backport_capture_pct": 146.4
+    }
+  }
+}

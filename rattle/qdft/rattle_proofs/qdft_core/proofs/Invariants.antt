@@ -1,0 +1,125 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.qdft_core.crate.given use
+    iqdft_block_f32-given, iqdft_block_f64-given, iqdft_step_f32-given, iqdft_step_f64-given,
+    qdft_rect_block_f32-given, qdft_rect_block_f64-given, qdft_rect_step_f32-given,
+    qdft_rect_step_f64-given, qdft_windowed_block_f32-given, qdft_windowed_block_f64-given,
+    qdft_windowed_step_f32-given, qdft_windowed_step_f64-given
+from RattleGenerated.Prelude use length, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌≡◌
+
+abbrev pub qdft_windowed_step_f64 {𝓁} : qdft_windowed_step_f64-given {𝓁, _}
+qdft_windowed_step_f64 = record {
+  bins = λ now.
+      (now.i ≤ now.size)
+      × (now.j ≡ now.i * 6)
+      × (length now.outputs.old ≡ now.size * 6)
+      × (length now.dft.old ≡ now.size * 2);
+  bins-measure = λ now. now.size - now.i;
+}
+
+abbrev pub qdft_windowed_block_f64 {𝓁} : qdft_windowed_block_f64-given {𝓁, _}
+qdft_windowed_block_f64 = record {
+  blk = λ now.
+      (now.t ≤ now.n)
+      × (length now.inputs.old ≡ length now.args.inputs.old)
+      × (now.head.old < length now.args.inputs.old)
+      × (length now.outputs.old ≡ now.size * 6)
+      × (length now.dfts.old ≡ now.n * (now.size * 2));
+  blk-measure = λ now. now.n - now.t;
+}
+
+abbrev pub qdft_rect_step_f64 {𝓁} : qdft_rect_step_f64-given {𝓁, _}
+qdft_rect_step_f64 = record {
+  bins = λ now.
+      (now.i ≤ now.size)
+      × (now.j ≡ now.i * 6 + 2)
+      × (length now.outputs.old ≡ now.size * 6)
+      × (length now.dft.old ≡ now.size * 2);
+  bins-measure = λ now. now.size - now.i;
+}
+
+abbrev pub qdft_rect_block_f64 {𝓁} : qdft_rect_block_f64-given {𝓁, _}
+qdft_rect_block_f64 = record {
+  blk = λ now.
+      (now.t ≤ now.n)
+      × (length now.inputs.old ≡ length now.args.inputs.old)
+      × (now.head.old < length now.args.inputs.old)
+      × (length now.outputs.old ≡ now.size * 6)
+      × (length now.dfts.old ≡ now.n * (now.size * 2));
+  blk-measure = λ now. now.n - now.t;
+}
+
+abbrev pub iqdft_step_f64 {𝓁} : iqdft_step_f64-given {𝓁, _}
+iqdft_step_f64 = record {
+  bins = λ now.
+      (now.i ≤ now.size)
+      × (now.j ≡ now.i * 6 + 2);
+  bins-measure = λ now. now.size - now.i;
+}
+
+abbrev pub iqdft_block_f64 {𝓁} : iqdft_block_f64-given {𝓁, _}
+iqdft_block_f64 = record {
+  blk = λ now.
+      (now.t ≤ now.n)
+      × (length now.samples.old ≡ now.n);
+  blk-measure = λ now. now.n - now.t;
+}
+
+abbrev pub qdft_windowed_step_f32 {𝓁} : qdft_windowed_step_f32-given {𝓁, _}
+qdft_windowed_step_f32 = record {
+  bins = λ now.
+      (now.i ≤ now.size)
+      × (now.j ≡ now.i * 6)
+      × (length now.outputs.old ≡ now.size * 6)
+      × (length now.dft.old ≡ now.size * 2);
+  bins-measure = λ now. now.size - now.i;
+}
+
+abbrev pub qdft_windowed_block_f32 {𝓁} : qdft_windowed_block_f32-given {𝓁, _}
+qdft_windowed_block_f32 = record {
+  blk = λ now.
+      (now.t ≤ now.n)
+      × (length now.inputs.old ≡ length now.args.inputs.old)
+      × (now.head.old < length now.args.inputs.old)
+      × (length now.outputs.old ≡ now.size * 6)
+      × (length now.dfts.old ≡ now.n * (now.size * 2));
+  blk-measure = λ now. now.n - now.t;
+}
+
+abbrev pub qdft_rect_step_f32 {𝓁} : qdft_rect_step_f32-given {𝓁, _}
+qdft_rect_step_f32 = record {
+  bins = λ now.
+      (now.i ≤ now.size)
+      × (now.j ≡ now.i * 6 + 2)
+      × (length now.outputs.old ≡ now.size * 6)
+      × (length now.dft.old ≡ now.size * 2);
+  bins-measure = λ now. now.size - now.i;
+}
+
+abbrev pub qdft_rect_block_f32 {𝓁} : qdft_rect_block_f32-given {𝓁, _}
+qdft_rect_block_f32 = record {
+  blk = λ now.
+      (now.t ≤ now.n)
+      × (length now.inputs.old ≡ length now.args.inputs.old)
+      × (now.head.old < length now.args.inputs.old)
+      × (length now.outputs.old ≡ now.size * 6)
+      × (length now.dfts.old ≡ now.n * (now.size * 2));
+  blk-measure = λ now. now.n - now.t;
+}
+
+abbrev pub iqdft_step_f32 {𝓁} : iqdft_step_f32-given {𝓁, _}
+iqdft_step_f32 = record {
+  bins = λ now.
+      (now.i ≤ now.size)
+      × (now.j ≡ now.i * 6 + 2);
+  bins-measure = λ now. now.size - now.i;
+}
+
+abbrev pub iqdft_block_f32 {𝓁} : iqdft_block_f32-given {𝓁, _}
+iqdft_block_f32 = record {
+  blk = λ now.
+      (now.t ≤ now.n)
+      × (length now.samples.old ≡ now.n);
+  blk-measure = λ now. now.n - now.t;
+}

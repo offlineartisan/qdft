@@ -1,0 +1,1019 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Roofline-optimized `#![total]` 0-axiom Constant-Q Sliding DFT (`opt_qdft`) kernels
+//! with strict `0 ULP` IEEE-754 parity against `qdft_core` and `jurihock/qdft`:
+//!
+//! 1. **AoSoA-4 (`f64`) / AoSoA-8 (`f32`) tiled split-complex layout**:
+//!    Each SIMD tile of `W` bins packs all 6 sub-band lanes contiguously in `[b0_re, b0_im,
+//!    b2_re, b2_im, b1_re, b1_im]` (`6*W` floats per tile, compile-time constant offsets),
+//!    collapsing 18 live base pointers down to 3 GPRs and eliminating inner-loop `%rsp` spills.
+//! 2. **Mirrored circular delay buffer (`2 * in_len`)** + precomputed `(pos_left, pos_right)`
+//!    with proof-discharged once-per-block bounds validation (`all_lt` + `fetch_pos`) and
+//!    per-sample hoisted window slice (`inputs_mirrored.split_at(h).1`) — ZERO wrap branches
+//!    and ZERO delay-buffer bounds checks in the hot SIMD loop.
+//! 3. **Bin-parallel AVX2 SIMD** (`f64x4` / `f32x8`) with minimum-register-pressure sub-band
+//!    scheduling (`o0`, `o2`, `(o0+o2)*b`, `o1`, `o1*a+acc`).
+//! 4. **Contiguous-load 4-frame tiled AVX2 inverse QDFT** (`opt_iqdft_block_f64/f32`):
+//!    streams contiguous `f64x4` (2 bins) / `f32x8` (4 bins) chunks across 4 independent frames
+//!    with 4 independent scalar accumulation chains — zero scalar gathers, saturating Zen 4
+//!    FP add pipes while keeping exact `0 ULP` sequential bin summation order per frame.
+
+use core::simd::prelude::*;
+use qdft_core::{
+    iqdft_block_f32, iqdft_block_f64, mn32, mn64, qdft_rect_block_f32, qdft_rect_block_f64,
+    qdft_windowed_block_f32, qdft_windowed_block_f64, to_f32, to_f64,
+};
+
+ghost { from native.List use get_or };
+
+#[inline(always)]
+fn all_lt(xs: &[usize], bound: usize) -> bool
+    ensures ok { result ≡ true → (k : ℕ) → k < length xs.now → get_or xs.now k 0 < bound }
+{
+    let n = xs.len();
+    let mut i: usize = 0;
+    'chk: while i < n {
+        if xs[i] >= bound {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[inline(always)]
+fn fetch_pos(xs: &[usize], idx: usize, bound: usize) -> usize
+    requires idx_ok { idx < length xs.now }
+    requires all_ok { (k : ℕ) → k < length xs.now → get_or xs.now k 0 < bound }
+    ensures lt { result < bound }
+{
+    xs[idx]
+}
+
+#[inline(always)]
+fn gather4_win_f64(inp_win: &[f64], pos: &[usize], i: usize, in_len: usize) -> f64x4
+    requires bounds {
+        (in_len ≤ length inp_win.now)
+        × (i + 4 ≤ length pos.now)
+        × ((k : ℕ) → k < length pos.now → get_or pos.now k 0 < in_len)
+    }
+{
+    let p0 = fetch_pos(pos, i, in_len);
+    let p1 = fetch_pos(pos, i + 1, in_len);
+    let p2 = fetch_pos(pos, i + 2, in_len);
+    let p3 = fetch_pos(pos, i + 3, in_len);
+    f64x4::from_array([inp_win[p0], inp_win[p1], inp_win[p2], inp_win[p3]])
+}
+
+#[inline(always)]
+fn gather8_win_f32(inp_win: &[f32], pos: &[usize], i: usize, in_len: usize) -> f32x8
+    requires bounds {
+        (in_len ≤ length inp_win.now)
+        × (i + 8 ≤ length pos.now)
+        × ((k : ℕ) → k < length pos.now → get_or pos.now k 0 < in_len)
+    }
+{
+    let p0 = fetch_pos(pos, i, in_len);
+    let p1 = fetch_pos(pos, i + 1, in_len);
+    let p2 = fetch_pos(pos, i + 2, in_len);
+    let p3 = fetch_pos(pos, i + 3, in_len);
+    let p4 = fetch_pos(pos, i + 4, in_len);
+    let p5 = fetch_pos(pos, i + 5, in_len);
+    let p6 = fetch_pos(pos, i + 6, in_len);
+    let p7 = fetch_pos(pos, i + 7, in_len);
+    f32x8::from_array([
+        inp_win[p0], inp_win[p1], inp_win[p2], inp_win[p3],
+        inp_win[p4], inp_win[p5], inp_win[p6], inp_win[p7],
+    ])
+}
+
+#[inline(always)]
+fn tile_subband4_f64(
+    left: f64x4,
+    right: f64x4,
+    w: f64x4,
+    fid: &[f64],
+    tw: &[f64],
+    out: &mut [f64],
+    off: usize,
+) -> (f64x4, f64x4)
+    requires bounds {
+        (off + 8 ≤ length fid.now)
+        × (off + 8 ≤ length tw.now)
+        × (off + 8 ≤ length out.old)
+    }
+    ensures kept { length out.new ≡ length out.old }
+{
+    let fr = unsafe { f64x4::from_slice_unchecked(fid.split_at(off).1) };
+    let fi = unsafe { f64x4::from_slice_unchecked(fid.split_at(off + 4).1) };
+    let dr = (fr * left - right) * w;
+    let di = (fi * left) * w;
+    let sr = unsafe { f64x4::from_slice_unchecked(out.split_at(off).1) } + dr;
+    let si = unsafe { f64x4::from_slice_unchecked(out.split_at(off + 4).1) } + di;
+    let tr = unsafe { f64x4::from_slice_unchecked(tw.split_at(off).1) };
+    let ti = unsafe { f64x4::from_slice_unchecked(tw.split_at(off + 4).1) };
+    let or = tr * sr - ti * si;
+    let oi = tr * si + ti * sr;
+    unsafe { or.copy_to_slice_unchecked(out.split_at_mut(off).1) };
+    unsafe { oi.copy_to_slice_unchecked(out.split_at_mut(off + 4).1) };
+    (or, oi)
+}
+
+#[inline(always)]
+fn tile_subband8_f32(
+    left: f32x8,
+    right: f32x8,
+    w: f32x8,
+    fid: &[f32],
+    tw: &[f32],
+    out: &mut [f32],
+    off: usize,
+) -> (f32x8, f32x8)
+    requires bounds {
+        (off + 16 ≤ length fid.now)
+        × (off + 16 ≤ length tw.now)
+        × (off + 16 ≤ length out.old)
+    }
+    ensures kept { length out.new ≡ length out.old }
+{
+    let fr = unsafe { f32x8::from_slice_unchecked(fid.split_at(off).1) };
+    let fi = unsafe { f32x8::from_slice_unchecked(fid.split_at(off + 8).1) };
+    let dr = (fr * left - right) * w;
+    let di = (fi * left) * w;
+    let sr = unsafe { f32x8::from_slice_unchecked(out.split_at(off).1) } + dr;
+    let si = unsafe { f32x8::from_slice_unchecked(out.split_at(off + 8).1) } + di;
+    let tr = unsafe { f32x8::from_slice_unchecked(tw.split_at(off).1) };
+    let ti = unsafe { f32x8::from_slice_unchecked(tw.split_at(off + 8).1) };
+    let or = tr * sr - ti * si;
+    let oi = tr * si + ti * sr;
+    unsafe { or.copy_to_slice_unchecked(out.split_at_mut(off).1) };
+    unsafe { oi.copy_to_slice_unchecked(out.split_at_mut(off + 8).1) };
+    (or, oi)
+}
+
+#[inline(always)]
+fn scalar_subband_f64(
+    left: f64,
+    right: f64,
+    w: f64,
+    fid: &[f64],
+    tw: &[f64],
+    out: &mut [f64],
+    off: usize,
+) -> (f64, f64)
+    requires bounds {
+        (off + 2 ≤ length fid.now)
+        × (off + 2 ≤ length tw.now)
+        × (off + 2 ≤ length out.old)
+    }
+    ensures kept { length out.new ≡ length out.old }
+{
+    let ml = mn64(left);
+    let mr = mn64(right);
+    let mw = mn64(w);
+    let dr = (mn64(fid[off]) * ml - mr) * mw;
+    let di = (mn64(fid[off + 1]) * ml) * mw;
+    let sr = mn64(out[off]) + dr;
+    let si = mn64(out[off + 1]) + di;
+    let tr = mn64(tw[off]);
+    let ti = mn64(tw[off + 1]);
+    let or = to_f64(tr * sr - ti * si);
+    let oi = to_f64(tr * si + ti * sr);
+    out[off] = or;
+    out[off + 1] = oi;
+    (or, oi)
+}
+
+#[inline(always)]
+fn scalar_subband_f32(
+    left: f32,
+    right: f32,
+    w: f32,
+    fid: &[f32],
+    tw: &[f32],
+    out: &mut [f32],
+    off: usize,
+) -> (f32, f32)
+    requires bounds {
+        (off + 2 ≤ length fid.now)
+        × (off + 2 ≤ length tw.now)
+        × (off + 2 ≤ length out.old)
+    }
+    ensures kept { length out.new ≡ length out.old }
+{
+    let ml = mn32(left);
+    let mr = mn32(right);
+    let mw = mn32(w);
+    let dr = (mn32(fid[off]) * ml - mr) * mw;
+    let di = (mn32(fid[off + 1]) * ml) * mw;
+    let sr = mn32(out[off]) + dr;
+    let si = mn32(out[off + 1]) + di;
+    let tr = mn32(tw[off]);
+    let ti = mn32(tw[off + 1]);
+    let or = to_f32(tr * sr - ti * si);
+    let oi = to_f32(tr * si + ti * sr);
+    out[off] = or;
+    out[off + 1] = oi;
+    (or, oi)
+}
+
+#[inline(always)]
+fn store_interleaved4_f64(dfts: &mut [f64], off: usize, re: f64x4, im: f64x4)
+    requires off_ok { off + 8 ≤ length dfts.old }
+    ensures len_kept { length dfts.new ≡ length dfts.old }
+{
+    let dr = re.to_array();
+    let di = im.to_array();
+    let p0 = f64x4::from_array([dr[0], di[0], dr[1], di[1]]);
+    let p1 = f64x4::from_array([dr[2], di[2], dr[3], di[3]]);
+    unsafe { p0.copy_to_slice_unchecked(dfts.split_at_mut(off).1) };
+    unsafe { p1.copy_to_slice_unchecked(dfts.split_at_mut(off + 4).1) };
+}
+
+#[inline(always)]
+fn store_interleaved8_f32(dfts: &mut [f32], off: usize, re: f32x8, im: f32x8)
+    requires off_ok { off + 16 ≤ length dfts.old }
+    ensures len_kept { length dfts.new ≡ length dfts.old }
+{
+    let dr = re.to_array();
+    let di = im.to_array();
+    let p0 = f32x8::from_array([dr[0], di[0], dr[1], di[1], dr[2], di[2], dr[3], di[3]]);
+    let p1 = f32x8::from_array([dr[4], di[4], dr[5], di[5], dr[6], di[6], dr[7], di[7]]);
+    unsafe { p0.copy_to_slice_unchecked(dfts.split_at_mut(off).1) };
+    unsafe { p1.copy_to_slice_unchecked(dfts.split_at_mut(off + 8).1) };
+}
+
+#[inline(always)]
+fn iqdft_acc2_f64(acc: f64, dfts: &[f64], base: usize, tw_v: f64x4) -> f64
+    requires base_ok { base + 4 ≤ length dfts.now }
+{
+    let dv = unsafe { f64x4::from_slice_unchecked(dfts.split_at(base).1) };
+    let p = (dv * tw_v).to_array();
+    let t0 = mn64(p[0]) - mn64(p[1]);
+    let t1 = mn64(p[2]) - mn64(p[3]);
+    to_f64((mn64(acc) + t0) + t1)
+}
+
+#[inline(always)]
+fn iqdft_acc4_f32(acc: f32, dfts: &[f32], base: usize, tw_v: f32x8) -> f32
+    requires base_ok { base + 8 ≤ length dfts.now }
+{
+    let dv = unsafe { f32x8::from_slice_unchecked(dfts.split_at(base).1) };
+    let p = (dv * tw_v).to_array();
+    let t0 = mn32(p[0]) - mn32(p[1]);
+    let t1 = mn32(p[2]) - mn32(p[3]);
+    let t2 = mn32(p[4]) - mn32(p[5]);
+    let t3 = mn32(p[6]) - mn32(p[7]);
+    to_f32((((mn32(acc) + t0) + t1) + t2) + t3)
+}
+
+#[inline(always)]
+fn iqdft_4frames_f64(
+    tw1_interleaved: &[f64],
+    f0: &[f64],
+    f1: &[f64],
+    f2: &[f64],
+    f3: &[f64],
+    frame_len: usize,
+) -> (f64, f64, f64, f64)
+    requires bounds {
+        (length tw1_interleaved.now ≡ frame_len)
+        × (length f0.now ≡ frame_len)
+        × (length f1.now ≡ frame_len)
+        × (length f2.now ≡ frame_len)
+        × (length f3.now ≡ frame_len)
+    }
+{
+    let mut acc0 = 0.0_f64;
+    let mut acc1 = 0.0_f64;
+    let mut acc2 = 0.0_f64;
+    let mut acc3 = 0.0_f64;
+    let mut off: usize = 0;
+
+    'bins4: while off + 4 <= frame_len {
+        let tw_v = unsafe { f64x4::from_slice_unchecked(tw1_interleaved.split_at(off).1) };
+        acc0 = iqdft_acc2_f64(acc0, f0, off, tw_v);
+        acc1 = iqdft_acc2_f64(acc1, f1, off, tw_v);
+        acc2 = iqdft_acc2_f64(acc2, f2, off, tw_v);
+        acc3 = iqdft_acc2_f64(acc3, f3, off, tw_v);
+        off += 4;
+    }
+
+    'tail4: while off + 2 <= frame_len {
+        let tr = mn64(tw1_interleaved[off]);
+        let ti = mn64(tw1_interleaved[off + 1]);
+        acc0 = to_f64(mn64(acc0) + (mn64(f0[off]) * tr - mn64(f0[off + 1]) * ti));
+        acc1 = to_f64(mn64(acc1) + (mn64(f1[off]) * tr - mn64(f1[off + 1]) * ti));
+        acc2 = to_f64(mn64(acc2) + (mn64(f2[off]) * tr - mn64(f2[off + 1]) * ti));
+        acc3 = to_f64(mn64(acc3) + (mn64(f3[off]) * tr - mn64(f3[off + 1]) * ti));
+        off += 2;
+    }
+
+    (acc0, acc1, acc2, acc3)
+}
+
+#[inline(always)]
+fn iqdft_4frames_f32(
+    tw1_interleaved: &[f32],
+    f0: &[f32],
+    f1: &[f32],
+    f2: &[f32],
+    f3: &[f32],
+    frame_len: usize,
+) -> (f32, f32, f32, f32)
+    requires bounds {
+        (length tw1_interleaved.now ≡ frame_len)
+        × (length f0.now ≡ frame_len)
+        × (length f1.now ≡ frame_len)
+        × (length f2.now ≡ frame_len)
+        × (length f3.now ≡ frame_len)
+    }
+{
+    let mut acc0 = 0.0_f32;
+    let mut acc1 = 0.0_f32;
+    let mut acc2 = 0.0_f32;
+    let mut acc3 = 0.0_f32;
+    let mut off: usize = 0;
+
+    'bins4: while off + 8 <= frame_len {
+        let tw_v = unsafe { f32x8::from_slice_unchecked(tw1_interleaved.split_at(off).1) };
+        acc0 = iqdft_acc4_f32(acc0, f0, off, tw_v);
+        acc1 = iqdft_acc4_f32(acc1, f1, off, tw_v);
+        acc2 = iqdft_acc4_f32(acc2, f2, off, tw_v);
+        acc3 = iqdft_acc4_f32(acc3, f3, off, tw_v);
+        off += 8;
+    }
+
+    'tail4: while off + 2 <= frame_len {
+        let tr = mn32(tw1_interleaved[off]);
+        let ti = mn32(tw1_interleaved[off + 1]);
+        acc0 = to_f32(mn32(acc0) + (mn32(f0[off]) * tr - mn32(f0[off + 1]) * ti));
+        acc1 = to_f32(mn32(acc1) + (mn32(f1[off]) * tr - mn32(f1[off + 1]) * ti));
+        acc2 = to_f32(mn32(acc2) + (mn32(f2[off]) * tr - mn32(f2[off + 1]) * ti));
+        acc3 = to_f32(mn32(acc3) + (mn32(f3[off]) * tr - mn32(f3[off + 1]) * ti));
+        off += 2;
+    }
+
+    (acc0, acc1, acc2, acc3)
+}
+
+// ============================================================================
+// 1. Optimized forward windowed QDFT — f64 (AoSoA-4 `f64x4` AVX2)
+// ============================================================================
+
+#[inline(never)]
+pub fn opt_qdft_windowed_block_f64(
+    samples: &[f64],
+    inputs_mirrored: &mut [f64],
+    head: &mut usize,
+    pos_left: &[usize],
+    pos_right: &[usize],
+    weights: &[f64],
+    fid_aosoa: &[f64],
+    tw_aosoa: &[f64],
+    out_aosoa: &mut [f64],
+    dfts: &mut [f64],
+    size: usize,
+    in_len: usize,
+    a: f64,
+    b: f64,
+)
+    requires bounds {
+        (0 < in_len)
+        × (in_len ≤ 1000000000)
+        × (length inputs_mirrored.old ≡ in_len * 2)
+        × (head.old < in_len)
+        × (size ≤ 1000000)
+        × (length samples.now ≤ 100000000)
+        × (length pos_left.now ≡ size)
+        × (length pos_right.now ≡ size)
+        × (length weights.now ≡ size)
+        × (length fid_aosoa.now ≡ size * 6)
+        × (length tw_aosoa.now ≡ size * 6)
+        × (length out_aosoa.old ≡ size * 6)
+        × (length dfts.old ≡ length samples.now * (size * 2))
+    }
+    ensures kept {
+        (length inputs_mirrored.new ≡ in_len * 2)
+        × (head.new < in_len)
+        × (length out_aosoa.new ≡ size * 6)
+        × (length dfts.new ≡ length samples.now * (size * 2))
+    }
+{
+    if !all_lt(pos_left, in_len) || !all_lt(pos_right, in_len) {
+        return;
+    }
+
+    let n = samples.len();
+    let frame_len = size * 2;
+    let va = f64x4::splat(a);
+    let vb = f64x4::splat(b);
+    let ma = mn64(a);
+    let mb = mn64(b);
+    let mut h = *head;
+    let mut t: usize = 0;
+
+    'blk: while t < n {
+        let s_val = samples[t];
+        inputs_mirrored[h] = s_val;
+        inputs_mirrored[h + in_len] = s_val;
+        let h_next = h + 1;
+        h = if h_next == in_len { 0 } else { h_next };
+
+        let (_, inp_win) = inputs_mirrored.split_at(h);
+        let frame_base = t * frame_len;
+        let mut i: usize = 0;
+
+        'simd: while i + 4 <= size {
+            let left = gather4_win_f64(inp_win, pos_left, i, in_len);
+            let right = gather4_win_f64(inp_win, pos_right, i, in_len);
+            let w = unsafe { f64x4::from_slice_unchecked(weights.split_at(i).1) };
+
+            let base = i * 6;
+            let (o0r, o0i) = tile_subband4_f64(left, right, w, fid_aosoa, tw_aosoa, out_aosoa, base);
+            let (o2r, o2i) = tile_subband4_f64(left, right, w, fid_aosoa, tw_aosoa, out_aosoa, base + 8);
+            let side_r = (o0r + o2r) * vb;
+            let side_i = (o0i + o2i) * vb;
+            let (o1r, o1i) = tile_subband4_f64(left, right, w, fid_aosoa, tw_aosoa, out_aosoa, base + 16);
+
+            store_interleaved4_f64(dfts, frame_base + i * 2, o1r * va + side_r, o1i * va + side_i);
+            i += 4;
+        }
+
+        'tail: while i < size {
+            let pl = fetch_pos(pos_left, i, in_len);
+            let pr = fetch_pos(pos_right, i, in_len);
+            let left = inp_win[pl];
+            let right = inp_win[pr];
+            let w = weights[i];
+
+            let base = i * 6;
+            let (o0r, o0i) = scalar_subband_f64(left, right, w, fid_aosoa, tw_aosoa, out_aosoa, base);
+            let (o2r, o2i) = scalar_subband_f64(left, right, w, fid_aosoa, tw_aosoa, out_aosoa, base + 2);
+            let (o1r, o1i) = scalar_subband_f64(left, right, w, fid_aosoa, tw_aosoa, out_aosoa, base + 4);
+
+            let d_off = frame_base + i * 2;
+            dfts[d_off] = to_f64(mn64(o1r) * ma + (mn64(o0r) + mn64(o2r)) * mb);
+            dfts[d_off + 1] = to_f64(mn64(o1i) * ma + (mn64(o0i) + mn64(o2i)) * mb);
+
+            i += 1;
+        }
+
+        t += 1;
+    }
+
+    *head = h;
+}
+
+// ============================================================================
+// 2. Optimized forward rectangular QDFT — f64 (AoSoA-4 `f64x4`, sub-band 1)
+// ============================================================================
+
+#[inline(never)]
+pub fn opt_qdft_rect_block_f64(
+    samples: &[f64],
+    inputs_mirrored: &mut [f64],
+    head: &mut usize,
+    pos_left: &[usize],
+    pos_right: &[usize],
+    weights: &[f64],
+    fid_aosoa: &[f64],
+    tw_aosoa: &[f64],
+    out_aosoa: &mut [f64],
+    dfts: &mut [f64],
+    size: usize,
+    in_len: usize,
+)
+    requires bounds {
+        (0 < in_len)
+        × (in_len ≤ 1000000000)
+        × (length inputs_mirrored.old ≡ in_len * 2)
+        × (head.old < in_len)
+        × (size ≤ 1000000)
+        × (length samples.now ≤ 100000000)
+        × (length pos_left.now ≡ size)
+        × (length pos_right.now ≡ size)
+        × (length weights.now ≡ size)
+        × (length fid_aosoa.now ≡ size * 6)
+        × (length tw_aosoa.now ≡ size * 6)
+        × (length out_aosoa.old ≡ size * 6)
+        × (length dfts.old ≡ length samples.now * (size * 2))
+    }
+    ensures kept {
+        (length inputs_mirrored.new ≡ in_len * 2)
+        × (head.new < in_len)
+        × (length out_aosoa.new ≡ size * 6)
+        × (length dfts.new ≡ length samples.now * (size * 2))
+    }
+{
+    if !all_lt(pos_left, in_len) || !all_lt(pos_right, in_len) {
+        return;
+    }
+
+    let n = samples.len();
+    let frame_len = size * 2;
+    let mut h = *head;
+    let mut t: usize = 0;
+
+    'blk: while t < n {
+        let s_val = samples[t];
+        inputs_mirrored[h] = s_val;
+        inputs_mirrored[h + in_len] = s_val;
+        let h_next = h + 1;
+        h = if h_next == in_len { 0 } else { h_next };
+
+        let (_, inp_win) = inputs_mirrored.split_at(h);
+        let frame_base = t * frame_len;
+        let mut i: usize = 0;
+
+        'simd: while i + 4 <= size {
+            let left = gather4_win_f64(inp_win, pos_left, i, in_len);
+            let right = gather4_win_f64(inp_win, pos_right, i, in_len);
+            let w = unsafe { f64x4::from_slice_unchecked(weights.split_at(i).1) };
+
+            let base = i * 6;
+            let (o1r, o1i) = tile_subband4_f64(left, right, w, fid_aosoa, tw_aosoa, out_aosoa, base + 16);
+            store_interleaved4_f64(dfts, frame_base + i * 2, o1r, o1i);
+            i += 4;
+        }
+
+        'tail: while i < size {
+            let pl = fetch_pos(pos_left, i, in_len);
+            let pr = fetch_pos(pos_right, i, in_len);
+            let left = inp_win[pl];
+            let right = inp_win[pr];
+            let w = weights[i];
+
+            let base = i * 6;
+            let (r, m) = scalar_subband_f64(left, right, w, fid_aosoa, tw_aosoa, out_aosoa, base + 4);
+            let d_off = frame_base + i * 2;
+            dfts[d_off] = r;
+            dfts[d_off + 1] = m;
+
+            i += 1;
+        }
+
+        t += 1;
+    }
+
+    *head = h;
+}
+
+// ============================================================================
+// 3. Optimized inverse QDFT — f64 (contiguous `f64x4` × 4-frame unrolled)
+// ============================================================================
+
+#[inline(never)]
+pub fn opt_iqdft_block_f64(
+    tw1_interleaved: &[f64],
+    dfts: &[f64],
+    samples: &mut [f64],
+    size: usize,
+)
+    requires bounds {
+        (size ≤ 1000000)
+        × (length samples.old ≤ 100000000)
+        × (length tw1_interleaved.now ≡ size * 2)
+        × (length dfts.now ≡ length samples.old * (size * 2))
+    }
+    ensures kept { length samples.new ≡ length samples.old }
+{
+    let n = samples.len();
+    let frame_len = size * 2;
+    let mut t: usize = 0;
+
+    'blk4: while t + 4 <= n {
+        let (_, r0) = dfts.split_at(t * frame_len);
+        let (f0, r1) = r0.split_at(frame_len);
+        let (f1, r2) = r1.split_at(frame_len);
+        let (f2, r3) = r2.split_at(frame_len);
+        let (f3, _) = r3.split_at(frame_len);
+
+        let (acc0, acc1, acc2, acc3) = iqdft_4frames_f64(tw1_interleaved, f0, f1, f2, f3, frame_len);
+
+        samples[t] = acc0;
+        samples[t + 1] = acc1;
+        samples[t + 2] = acc2;
+        samples[t + 3] = acc3;
+        t += 4;
+    }
+
+    'blk1: while t < n {
+        let (_, r0) = dfts.split_at(t * frame_len);
+        let (f0, _) = r0.split_at(frame_len);
+        let mut acc = 0.0_f64;
+        let mut off: usize = 0;
+        'bins1: while off + 4 <= frame_len {
+            let tw_v = unsafe { f64x4::from_slice_unchecked(tw1_interleaved.split_at(off).1) };
+            acc = iqdft_acc2_f64(acc, f0, off, tw_v);
+            off += 4;
+        }
+        'tail1: while off + 2 <= frame_len {
+            let tr = mn64(tw1_interleaved[off]);
+            let ti = mn64(tw1_interleaved[off + 1]);
+            acc = to_f64(mn64(acc) + (mn64(f0[off]) * tr - mn64(f0[off + 1]) * ti));
+            off += 2;
+        }
+        samples[t] = acc;
+        t += 1;
+    }
+}
+
+// ============================================================================
+// 4. Optimized forward windowed QDFT — f32 (AoSoA-8 `f32x8` AVX2)
+// ============================================================================
+
+#[inline(never)]
+pub fn opt_qdft_windowed_block_f32(
+    samples: &[f32],
+    inputs_mirrored: &mut [f32],
+    head: &mut usize,
+    pos_left: &[usize],
+    pos_right: &[usize],
+    weights: &[f32],
+    fid_aosoa: &[f32],
+    tw_aosoa: &[f32],
+    out_aosoa: &mut [f32],
+    dfts: &mut [f32],
+    size: usize,
+    in_len: usize,
+    a: f32,
+    b: f32,
+)
+    requires bounds {
+        (0 < in_len)
+        × (in_len ≤ 1000000000)
+        × (length inputs_mirrored.old ≡ in_len * 2)
+        × (head.old < in_len)
+        × (size ≤ 1000000)
+        × (length samples.now ≤ 100000000)
+        × (length pos_left.now ≡ size)
+        × (length pos_right.now ≡ size)
+        × (length weights.now ≡ size)
+        × (length fid_aosoa.now ≡ size * 6)
+        × (length tw_aosoa.now ≡ size * 6)
+        × (length out_aosoa.old ≡ size * 6)
+        × (length dfts.old ≡ length samples.now * (size * 2))
+    }
+    ensures kept {
+        (length inputs_mirrored.new ≡ in_len * 2)
+        × (head.new < in_len)
+        × (length out_aosoa.new ≡ size * 6)
+        × (length dfts.new ≡ length samples.now * (size * 2))
+    }
+{
+    if !all_lt(pos_left, in_len) || !all_lt(pos_right, in_len) {
+        return;
+    }
+
+    let n = samples.len();
+    let frame_len = size * 2;
+    let va = f32x8::splat(a);
+    let vb = f32x8::splat(b);
+    let ma = mn32(a);
+    let mb = mn32(b);
+    let mut h = *head;
+    let mut t: usize = 0;
+
+    'blk: while t < n {
+        let s_val = samples[t];
+        inputs_mirrored[h] = s_val;
+        inputs_mirrored[h + in_len] = s_val;
+        let h_next = h + 1;
+        h = if h_next == in_len { 0 } else { h_next };
+
+        let (_, inp_win) = inputs_mirrored.split_at(h);
+        let frame_base = t * frame_len;
+        let mut i: usize = 0;
+
+        'simd: while i + 8 <= size {
+            let left = gather8_win_f32(inp_win, pos_left, i, in_len);
+            let right = gather8_win_f32(inp_win, pos_right, i, in_len);
+            let w = unsafe { f32x8::from_slice_unchecked(weights.split_at(i).1) };
+
+            let base = i * 6;
+            let (o0r, o0i) = tile_subband8_f32(left, right, w, fid_aosoa, tw_aosoa, out_aosoa, base);
+            let (o2r, o2i) = tile_subband8_f32(left, right, w, fid_aosoa, tw_aosoa, out_aosoa, base + 16);
+            let side_r = (o0r + o2r) * vb;
+            let side_i = (o0i + o2i) * vb;
+            let (o1r, o1i) = tile_subband8_f32(left, right, w, fid_aosoa, tw_aosoa, out_aosoa, base + 32);
+
+            store_interleaved8_f32(dfts, frame_base + i * 2, o1r * va + side_r, o1i * va + side_i);
+            i += 8;
+        }
+
+        'tail: while i < size {
+            let pl = fetch_pos(pos_left, i, in_len);
+            let pr = fetch_pos(pos_right, i, in_len);
+            let left = inp_win[pl];
+            let right = inp_win[pr];
+            let w = weights[i];
+
+            let base = i * 6;
+            let (o0r, o0i) = scalar_subband_f32(left, right, w, fid_aosoa, tw_aosoa, out_aosoa, base);
+            let (o2r, o2i) = scalar_subband_f32(left, right, w, fid_aosoa, tw_aosoa, out_aosoa, base + 2);
+            let (o1r, o1i) = scalar_subband_f32(left, right, w, fid_aosoa, tw_aosoa, out_aosoa, base + 4);
+
+            let d_off = frame_base + i * 2;
+            dfts[d_off] = to_f32(mn32(o1r) * ma + (mn32(o0r) + mn32(o2r)) * mb);
+            dfts[d_off + 1] = to_f32(mn32(o1i) * ma + (mn32(o0i) + mn32(o2i)) * mb);
+
+            i += 1;
+        }
+
+        t += 1;
+    }
+
+    *head = h;
+}
+
+// ============================================================================
+// 5. Optimized forward rectangular QDFT — f32 (AoSoA-8 `f32x8`, sub-band 1)
+// ============================================================================
+
+#[inline(never)]
+pub fn opt_qdft_rect_block_f32(
+    samples: &[f32],
+    inputs_mirrored: &mut [f32],
+    head: &mut usize,
+    pos_left: &[usize],
+    pos_right: &[usize],
+    weights: &[f32],
+    fid_aosoa: &[f32],
+    tw_aosoa: &[f32],
+    out_aosoa: &mut [f32],
+    dfts: &mut [f32],
+    size: usize,
+    in_len: usize,
+)
+    requires bounds {
+        (0 < in_len)
+        × (in_len ≤ 1000000000)
+        × (length inputs_mirrored.old ≡ in_len * 2)
+        × (head.old < in_len)
+        × (size ≤ 1000000)
+        × (length samples.now ≤ 100000000)
+        × (length pos_left.now ≡ size)
+        × (length pos_right.now ≡ size)
+        × (length weights.now ≡ size)
+        × (length fid_aosoa.now ≡ size * 6)
+        × (length tw_aosoa.now ≡ size * 6)
+        × (length out_aosoa.old ≡ size * 6)
+        × (length dfts.old ≡ length samples.now * (size * 2))
+    }
+    ensures kept {
+        (length inputs_mirrored.new ≡ in_len * 2)
+        × (head.new < in_len)
+        × (length out_aosoa.new ≡ size * 6)
+        × (length dfts.new ≡ length samples.now * (size * 2))
+    }
+{
+    if !all_lt(pos_left, in_len) || !all_lt(pos_right, in_len) {
+        return;
+    }
+
+    let n = samples.len();
+    let frame_len = size * 2;
+    let mut h = *head;
+    let mut t: usize = 0;
+
+    'blk: while t < n {
+        let s_val = samples[t];
+        inputs_mirrored[h] = s_val;
+        inputs_mirrored[h + in_len] = s_val;
+        let h_next = h + 1;
+        h = if h_next == in_len { 0 } else { h_next };
+
+        let (_, inp_win) = inputs_mirrored.split_at(h);
+        let frame_base = t * frame_len;
+        let mut i: usize = 0;
+
+        'simd: while i + 8 <= size {
+            let left = gather8_win_f32(inp_win, pos_left, i, in_len);
+            let right = gather8_win_f32(inp_win, pos_right, i, in_len);
+            let w = unsafe { f32x8::from_slice_unchecked(weights.split_at(i).1) };
+
+            let base = i * 6;
+            let (o1r, o1i) = tile_subband8_f32(left, right, w, fid_aosoa, tw_aosoa, out_aosoa, base + 32);
+            store_interleaved8_f32(dfts, frame_base + i * 2, o1r, o1i);
+            i += 8;
+        }
+
+        'tail: while i < size {
+            let pl = fetch_pos(pos_left, i, in_len);
+            let pr = fetch_pos(pos_right, i, in_len);
+            let left = inp_win[pl];
+            let right = inp_win[pr];
+            let w = weights[i];
+
+            let base = i * 6;
+            let (r, m) = scalar_subband_f32(left, right, w, fid_aosoa, tw_aosoa, out_aosoa, base + 4);
+            let d_off = frame_base + i * 2;
+            dfts[d_off] = r;
+            dfts[d_off + 1] = m;
+
+            i += 1;
+        }
+
+        t += 1;
+    }
+
+    *head = h;
+}
+
+// ============================================================================
+// 6. Optimized inverse QDFT — f32 (contiguous `f32x8` × 4-frame unrolled)
+// ============================================================================
+
+#[inline(never)]
+pub fn opt_iqdft_block_f32(
+    tw1_interleaved: &[f32],
+    dfts: &[f32],
+    samples: &mut [f32],
+    size: usize,
+)
+    requires bounds {
+        (size ≤ 1000000)
+        × (length samples.old ≤ 100000000)
+        × (length tw1_interleaved.now ≡ size * 2)
+        × (length dfts.now ≡ length samples.old * (size * 2))
+    }
+    ensures kept { length samples.new ≡ length samples.old }
+{
+    let n = samples.len();
+    let frame_len = size * 2;
+    let mut t: usize = 0;
+
+    'blk4: while t + 4 <= n {
+        let (_, r0) = dfts.split_at(t * frame_len);
+        let (f0, r1) = r0.split_at(frame_len);
+        let (f1, r2) = r1.split_at(frame_len);
+        let (f2, r3) = r2.split_at(frame_len);
+        let (f3, _) = r3.split_at(frame_len);
+
+        let (acc0, acc1, acc2, acc3) = iqdft_4frames_f32(tw1_interleaved, f0, f1, f2, f3, frame_len);
+
+        samples[t] = acc0;
+        samples[t + 1] = acc1;
+        samples[t + 2] = acc2;
+        samples[t + 3] = acc3;
+        t += 4;
+    }
+
+    'blk1: while t < n {
+        let (_, r0) = dfts.split_at(t * frame_len);
+        let (f0, _) = r0.split_at(frame_len);
+        let mut acc = 0.0_f32;
+        let mut off: usize = 0;
+        'bins1: while off + 8 <= frame_len {
+            let tw_v = unsafe { f32x8::from_slice_unchecked(tw1_interleaved.split_at(off).1) };
+            acc = iqdft_acc4_f32(acc, f0, off, tw_v);
+            off += 8;
+        }
+        'tail1: while off + 2 <= frame_len {
+            let tr = mn32(tw1_interleaved[off]);
+            let ti = mn32(tw1_interleaved[off + 1]);
+            acc = to_f32(mn32(acc) + (mn32(f0[off]) * tr - mn32(f0[off + 1]) * ti));
+            off += 2;
+        }
+        samples[t] = acc;
+        t += 1;
+    }
+}
+
+#[test]
+fn test_opt_qdft_matches_base_0ulp()
+    panics_only_if { ⊤ }
+{
+    let samples = [
+        0.5_f64, -0.25, 0.75, 0.125, -0.5, 0.25, -0.75, 0.375, 0.625, -0.125,
+    ];
+    let periods = [6_usize, 5, 4, 3, 2];
+    let offsets = [0_usize, 0, 1, 1, 2];
+    let pos_left = [6_usize, 5, 5, 4, 4];
+    let pos_right = [0_usize, 0, 1, 1, 2];
+    let weights = [0.125_f64, 0.2, 0.25, 0.3333333333333333, 0.5];
+
+    let fiddles_aos = [
+        0.8_f64, -0.6, 0.6, 0.8, -0.8, 0.6,
+        0.8, -0.6, 0.6, 0.8, -0.8, 0.6,
+        0.8, -0.6, 0.6, 0.8, -0.8, 0.6,
+        0.8, -0.6, 0.6, 0.8, -0.8, 0.6,
+        0.8, -0.6, 0.6, 0.8, -0.8, 0.6,
+    ];
+    let twiddles_aos = [
+        0.96_f64, 0.28, 0.8, 0.6, 0.6, -0.8,
+        0.96, 0.28, 0.8, 0.6, 0.6, -0.8,
+        0.96, 0.28, 0.8, 0.6, 0.6, -0.8,
+        0.96, 0.28, 0.8, 0.6, 0.6, -0.8,
+        0.96, 0.28, 0.8, 0.6, 0.6, -0.8,
+    ];
+    // AoSoA-4: tile 0 (bins 0..4) = [b0_re*4, b0_im*4, b2_re*4, b2_im*4, b1_re*4, b1_im*4], tail bin 4 = [b0_re, b0_im, b2_re, b2_im, b1_re, b1_im]
+    let fid_aosoa = [
+        0.8_f64, 0.8, 0.8, 0.8,
+        -0.6, -0.6, -0.6, -0.6,
+        -0.8, -0.8, -0.8, -0.8,
+        0.6, 0.6, 0.6, 0.6,
+        0.6, 0.6, 0.6, 0.6,
+        0.8, 0.8, 0.8, 0.8,
+        0.8, -0.6, -0.8, 0.6, 0.6, 0.8,
+    ];
+    let tw_aosoa = [
+        0.96_f64, 0.96, 0.96, 0.96,
+        0.28, 0.28, 0.28, 0.28,
+        0.6, 0.6, 0.6, 0.6,
+        -0.8, -0.8, -0.8, -0.8,
+        0.8, 0.8, 0.8, 0.8,
+        0.6, 0.6, 0.6, 0.6,
+        0.96, 0.28, 0.6, -0.8, 0.8, 0.6,
+    ];
+    let tw1_interleaved = [
+        0.8_f64, 0.6, 0.8, 0.6, 0.8, 0.6, 0.8, 0.6, 0.8, 0.6,
+    ];
+
+    let mut in_base = [0.0_f64; 7];
+    let mut head_base: usize = 0;
+    let mut out_base = [0.0_f64; 30];
+    let mut dft_base = [0.0_f64; 100];
+    qdft_windowed_block_f64(
+        &samples, &mut in_base, &mut head_base, &periods, &offsets, &weights,
+        &fiddles_aos, &twiddles_aos, &mut out_base, &mut dft_base, 5, 0.5_f64, -0.25_f64,
+    );
+
+    let mut in_opt = [0.0_f64; 14];
+    let mut head_opt: usize = 0;
+    let mut out_opt = [0.0_f64; 30];
+    let mut dft_opt = [0.0_f64; 100];
+    opt_qdft_windowed_block_f64(
+        &samples, &mut in_opt, &mut head_opt, &pos_left, &pos_right, &weights,
+        &fid_aosoa, &tw_aosoa, &mut out_opt, &mut dft_opt, 5, 7, 0.5_f64, -0.25_f64,
+    );
+    assert!(head_base == head_opt);
+    assert!(dft_base[0].to_bits() == dft_opt[0].to_bits());
+    assert!(dft_base[8].to_bits() == dft_opt[8].to_bits());
+    assert!(dft_base[99].to_bits() == dft_opt[99].to_bits());
+
+    let mut y_base = [0.0_f64; 10];
+    let mut y_opt = [0.0_f64; 10];
+    iqdft_block_f64(&twiddles_aos, &dft_base, &mut y_base, 5);
+    opt_iqdft_block_f64(&tw1_interleaved, &dft_opt, &mut y_opt, 5);
+    assert!(y_base[0].to_bits() == y_opt[0].to_bits());
+    assert!(y_base[7].to_bits() == y_opt[7].to_bits());
+    assert!(y_base[9].to_bits() == y_opt[9].to_bits());
+
+    let mut in_rb = [0.0_f64; 7];
+    let mut head_rb: usize = 0;
+    let mut out_rb = [0.0_f64; 30];
+    let mut dft_rb = [0.0_f64; 100];
+    qdft_rect_block_f64(
+        &samples, &mut in_rb, &mut head_rb, &periods, &offsets, &weights,
+        &fiddles_aos, &twiddles_aos, &mut out_rb, &mut dft_rb, 5,
+    );
+    let mut in_ro = [0.0_f64; 14];
+    let mut head_ro: usize = 0;
+    let mut out_ro = [0.0_f64; 30];
+    let mut dft_ro = [0.0_f64; 100];
+    opt_qdft_rect_block_f64(
+        &samples, &mut in_ro, &mut head_ro, &pos_left, &pos_right, &weights,
+        &fid_aosoa, &tw_aosoa, &mut out_ro, &mut dft_ro, 5, 7,
+    );
+    assert!(dft_rb[0].to_bits() == dft_ro[0].to_bits());
+    assert!(dft_rb[99].to_bits() == dft_ro[99].to_bits());
+
+    let samples32 = [
+        0.5_f32, -0.25, 0.75, 0.125, -0.5, 0.25, -0.75, 0.375, 0.625,
+    ];
+    let per32 = [10_usize, 9, 8, 7, 6, 5, 4, 3, 2];
+    let off32 = [0_usize, 0, 1, 1, 2, 2, 3, 3, 4];
+    let pl32 = [10_usize, 9, 9, 8, 8, 7, 7, 6, 6];
+    let pr32 = [0_usize, 0, 1, 1, 2, 2, 3, 3, 4];
+    let w32 = [0.1_f32, 0.11, 0.125, 0.14, 0.16, 0.2, 0.25, 0.33, 0.5];
+    let fid_aos32 = [0.8_f32; 54];
+    let tw_aos32 = [0.6_f32; 54];
+    let tw1_i32 = [0.6_f32; 18];
+    let mut in_b32 = [0.0_f32; 11];
+    let mut h_b32: usize = 0;
+    let mut out_b32 = [0.0_f32; 54];
+    let mut dft_b32 = [0.0_f32; 162];
+    qdft_windowed_block_f32(
+        &samples32, &mut in_b32, &mut h_b32, &per32, &off32, &w32,
+        &fid_aos32, &tw_aos32, &mut out_b32, &mut dft_b32, 9, 0.5_f32, -0.25_f32,
+    );
+    let mut in_o32 = [0.0_f32; 22];
+    let mut h_o32: usize = 0;
+    let mut out_o32 = [0.0_f32; 54];
+    let mut dft_o32 = [0.0_f32; 162];
+    opt_qdft_windowed_block_f32(
+        &samples32, &mut in_o32, &mut h_o32, &pl32, &pr32, &w32,
+        &fid_aos32, &tw_aos32, &mut out_o32, &mut dft_o32, 9, 11, 0.5_f32, -0.25_f32,
+    );
+    assert!(dft_b32[0].to_bits() == dft_o32[0].to_bits());
+    assert!(dft_b32[161].to_bits() == dft_o32[161].to_bits());
+    let mut yb32 = [0.0_f32; 9];
+    let mut yo32 = [0.0_f32; 9];
+    iqdft_block_f32(&tw_aos32, &dft_b32, &mut yb32, 9);
+    opt_iqdft_block_f32(&tw1_i32, &dft_o32, &mut yo32, 9);
+    assert!(yb32[0].to_bits() == yo32[0].to_bits());
+    assert!(yb32[8].to_bits() == yo32[8].to_bits());
+}

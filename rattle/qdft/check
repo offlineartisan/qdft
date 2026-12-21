@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+APP="$ROOT/dsp_flow/qdft/gedk_app"
+PROTO="$ROOT/prototypes"
+
+echo "=== [1/7] Zero-axiom & Bazel proof/unit tests (--nocache_test_results) ==="
+! grep -rnE '^\s*(pub\s+)?(axiom|postulate)\b|\b(sorry|admit|unproved)\b|proved\s*=\s*False' "$PROTO/qdft/"
+(cd "$PROTO" && bazel test //qdft/... --nocache_test_results)
+(cd "$PROTO" && bazel build //qdft:qdft_bridge //qdft:libqdft_rattle.so)
+
+echo "=== [2/7] Disassembly audit (0 ud2 traps, 0 panic calls, AVX2 vectors) ==="
+python3 - "$PROTO/bazel-bin/qdft/libqdft_rattle.so" <<'PY'
+import re, subprocess, sys
+out = subprocess.check_output(["objdump", "-d", sys.argv[1]], text=True)
+funcs, cur = {}, None
+for line in out.splitlines():
+    m = re.match(r"^[0-9a-f]+ <([^>]+)>:", line)
+    if m:
+        cur = m.group(1)
+        funcs[cur] = []
+    elif cur is not None:
+        funcs[cur].append(line)
+kernels = [k for k in sorted(funcs) if k.startswith(("qdft_core::", "opt_qdft::"))]
+assert len(kernels) == 18, f"expected 18 kernels, found {len(kernels)}"
+ymm_total = 0
+for k in kernels:
+    body = "\n".join(funcs[k])
+    ud2 = len(re.findall(r"\bud2\b", body))
+    panics = len(re.findall(r"\bcall\b.*(panic|abort|unwrap|bounds)", body))
+    assert ud2 == 0, f"{k} contains {ud2} ud2 trap(s)"
+    assert panics == 0, f"{k} contains {panics} panic/bounds call(s)"
+    if k.startswith("opt_qdft::"):
+        ymm_total += len(re.findall(r"%ymm", body))
+assert ymm_total > 0, "expected AVX2 %ymm instructions in opt_qdft"
+print(f"Verified 0 ud2 traps, 0 panic calls across all {len(kernels)} proved Rattle kernels ({ymm_total} %ymm refs in opt_qdft).")
+PY
+
+echo "=== [3/7] Verify orig_snapshot/ intact ==="
+test -f "$APP/orig_snapshot/dsp.rs"
+(cd "$ROOT" && git diff --quiet -- dsp_flow/qdft/gedk_app/orig_snapshot)
+echo "orig_snapshot/dsp.rs verified intact."
+
+echo "=== [4/7] cargo fmt --check ==="
+(cd "$APP" && cargo fmt --check)
+
+echo "=== [5/7] cargo test --offline --release (zero-Rattle pure Rust) ==="
+(cd "$APP" && cargo test --offline --release)
+
+echo "=== [6/7] cargo test --offline --release --features rattle ==="
+(cd "$APP" && cargo test --offline --release --features rattle)
+
+echo "=== [7/7] Parity across every QDFT_RATTLE selector (52/52 goldens @ 0 ULP) ==="
+for sel in rust base opt all; do
+    echo "  -> QDFT_RATTLE=$sel"
+    (cd "$APP" && QDFT_RATTLE="$sel" cargo test --offline --release --features rattle --test oracle_parity)
+done
+
+echo "=== ALL QDFT CHECKS PASSED ==="

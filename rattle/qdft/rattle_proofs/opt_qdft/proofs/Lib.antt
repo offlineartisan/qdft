@@ -1,0 +1,44 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.opt_qdft.crate.needs use
+    all_lt-chk-preserved-goal, all_lt-returns-clause-ok-goal, fetch_pos-returns-clause-lt-goal,
+    opt_iqdft_block_f32-iqdft_4frames_f32-acc0-requires-clause-bounds-goal,
+    opt_iqdft_block_f64-iqdft_4frames_f64-acc0-requires-clause-bounds-goal
+from RattleGenerated.Prelude use inl, inr, ◌*◌, ◌+◌, ◌<◌, ◌≤◌, ◌≡◌, ◌⊎◌
+from native.List use elements, get_elem?-eq-get_or, lengths
+
+pub ruleset default_tactic = (with_elements, elements, lengths)
+
+pub all_lt-chk-preserved {𝓁} : all_lt-chk-preserved-goal {𝓁}
+all_lt-chk-preserved known =
+    (omega, λ k hk.
+        let cases : (k < known.chk.i) ⊎ (k ≡ known.chk.i) = omega in
+        elim cases [
+          inl lt ↦ known.chk.invariant.1 k lt
+        | inr eq ↦ grind (elements, get_elem?-eq-get_or)
+        ])
+
+pub all_lt-returns-clause-ok {𝓁} : all_lt-returns-clause-ok-goal {𝓁}
+all_lt-returns-clause-ok known _ k hk =
+    known.chk.invariant.1 k omega
+
+pub fetch_pos-returns-clause-lt {𝓁} : fetch_pos-returns-clause-lt-goal {𝓁}
+fetch_pos-returns-clause-lt known =
+    let h = known.requires.all_ok known.args.idx known.requires.idx_ok in
+    grind (h, elements, get_elem?-eq-get_or)
+
+pub opt_iqdft_block_f64-iqdft_4frames_f64-acc0-requires-clause-bounds {𝓁} :
+    opt_iqdft_block_f64-iqdft_4frames_f64-acc0-requires-clause-bounds-goal {𝓁}
+opt_iqdft_block_f64-iqdft_4frames_f64-acc0-requires-clause-bounds known =
+    let h : known.blk4.t * known.frame_len.result + 4 * known.frame_len.result
+            ≤ known.len-n.result * known.frame_len.result = grind in
+    grind (h, lengths)
+
+pub opt_iqdft_block_f32-iqdft_4frames_f32-acc0-requires-clause-bounds {𝓁} :
+    opt_iqdft_block_f32-iqdft_4frames_f32-acc0-requires-clause-bounds-goal {𝓁}
+opt_iqdft_block_f32-iqdft_4frames_f32-acc0-requires-clause-bounds known =
+    let h : known.blk4.t * known.frame_len.result + 4 * known.frame_len.result
+            ≤ known.len-n.result * known.frame_len.result = grind in
+    grind (h, lengths)

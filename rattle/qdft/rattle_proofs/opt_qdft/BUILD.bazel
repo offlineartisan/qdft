@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "opt_qdft",
+    visibility = ["//qdft:__subpackages__"],
+    deps = [
+        "//qdft/qdft_core",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "opt_qdft_test",
+    crate = ":opt_qdft",
+)

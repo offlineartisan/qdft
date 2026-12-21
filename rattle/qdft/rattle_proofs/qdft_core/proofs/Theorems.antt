@@ -1,0 +1,278 @@
+-- Zero-axiom Formal Algebraic & Ring-Buffer Theorems for QDFT:
+--   1. Complex norm multiplicativity & unit-modulus twiddle norm preservation (`|w*z|^2 ≡ |z|^2`)
+--   2. Exact sliding-DFT telescoping recurrence identity for arbitrary period P : ℕ over ℚ
+--   3. Hann & Hamming 3-tap frequency-domain window weight identities (alternating sum ≡ 1,
+--      Hann endpoint null ≡ 0, Hamming pedestal ≡ 2/25, 3-tap linearity)
+--   4. Circular ring-buffer wrap invariants (`ring_next < len`, `ring_next ≡ (h+1) % len`,
+--      `ring_idx < len`, `ring_idx ≡ (h+pos) % len`, and mirrored ring-buffer read equivalence)
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.qdft_core.specs use
+    IsUnitMod, cmul_im, cmul_re, cnorm_q, cpow_im, cpow_re, hamming_a, hamming_b, hann_a, hann_b,
+    q100, q2, q25, q4, q50, ring_idx, ring_next, sdft_step_im, sdft_step_re, sdft_sum_im,
+    sdft_sum_re, shift_sig, window_3tap
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring
+from RattleGenerated.Prelude use List, length, ◌%◌, ◌+◌, ◌<◌
+from native.List use get_or
+from native.Rat use
+    inv, mul-inv_of_pos, ℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌/◌ as ◌/ℚ◌, ◌<◌ as ◌<ℚ◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ============================================================================
+-- 1. Complex norm multiplicativity & unit-modulus twiddle preservation
+-- ============================================================================
+
+pub cmul_norm_multiplicative : (wr wi zr zi : ℚ)
+    → cnorm_q (cmul_re wr wi zr zi) (cmul_im wr wi zr zi)
+      ≡ cnorm_q wr wi *ℚ cnorm_q zr zi
+cmul_norm_multiplicative wr wi zr zi = ring (reify atom) unfold alike in tt
+
+pub unit_twiddle_preserves_norm : (wr wi zr zi : ℚ)
+    → IsUnitMod wr wi
+    → cnorm_q (cmul_re wr wi zr zi) (cmul_im wr wi zr zi)
+      ≡ cnorm_q zr zi
+unit_twiddle_preserves_norm wr wi zr zi h_unit =
+    cmul_norm_multiplicative wr wi zr zi
+    ∙ ap (λ n. n *ℚ cnorm_q zr zi) h_unit
+    ∙ ring (reify atom) unfold alike in tt
+
+-- ============================================================================
+-- 2. Exact sliding-DFT telescoping recurrence identity for arbitrary P : ℕ
+--    Given inverse twiddle u with w * u ≡ (1, 0) and fiddle f = u^P,
+--    w * (S(x, P) + (u^P * x(P) - x(0))) ≡ S(shift x, P).
+-- ============================================================================
+
+pub sdft_shift_re : (x : ℕ → ℚ) (ur ui : ℚ) (p : ℕ)
+    → sdft_sum_re x ur ui p +ℚ (cpow_re ur ui p *ℚ x p -ℚ x zero)
+      ≡ cmul_re ur ui (sdft_sum_re (shift_sig x) ur ui p) (sdft_sum_im (shift_sig x) ur ui p)
+sdft_shift_re x ur ui zero = ring (reify atom) unfold alike in tt
+sdft_shift_re x ur ui (suc p) =
+    let ih_re = sdft_shift_re x ur ui p in
+    let step : sdft_sum_re x ur ui (suc p) +ℚ (cpow_re ur ui (suc p) *ℚ x (suc p) -ℚ x zero)
+               ≡ (sdft_sum_re x ur ui p +ℚ (cpow_re ur ui p *ℚ x p -ℚ x zero))
+                 +ℚ (cpow_re ur ui (suc p) *ℚ x (suc p)) =
+        ring (reify atom) unfold alike in tt in
+    let step2 : (sdft_sum_re x ur ui p +ℚ (cpow_re ur ui p *ℚ x p -ℚ x zero))
+                  +ℚ (cpow_re ur ui (suc p) *ℚ x (suc p))
+                ≡ cmul_re ur ui (sdft_sum_re (shift_sig x) ur ui p) (sdft_sum_im (shift_sig x) ur ui p)
+                  +ℚ (cpow_re ur ui (suc p) *ℚ x (suc p)) =
+        ap (λ v. v +ℚ (cpow_re ur ui (suc p) *ℚ x (suc p))) ih_re in
+    step ∙ step2 ∙ ring (reify atom) unfold alike in tt
+
+pub sdft_shift_im : (x : ℕ → ℚ) (ur ui : ℚ) (p : ℕ)
+    → sdft_sum_im x ur ui p +ℚ cpow_im ur ui p *ℚ x p
+      ≡ cmul_im ur ui (sdft_sum_re (shift_sig x) ur ui p) (sdft_sum_im (shift_sig x) ur ui p)
+sdft_shift_im x ur ui zero = ring (reify atom) unfold alike in tt
+sdft_shift_im x ur ui (suc p) =
+    let ih_im = sdft_shift_im x ur ui p in
+    let step : sdft_sum_im x ur ui (suc p) +ℚ cpow_im ur ui (suc p) *ℚ x (suc p)
+               ≡ (sdft_sum_im x ur ui p +ℚ cpow_im ur ui p *ℚ x p)
+                 +ℚ cpow_im ur ui (suc p) *ℚ x (suc p) =
+        ring (reify atom) unfold alike in tt in
+    let step2 : (sdft_sum_im x ur ui p +ℚ cpow_im ur ui p *ℚ x p)
+                  +ℚ cpow_im ur ui (suc p) *ℚ x (suc p)
+                ≡ cmul_im ur ui (sdft_sum_re (shift_sig x) ur ui p) (sdft_sum_im (shift_sig x) ur ui p)
+                  +ℚ cpow_im ur ui (suc p) *ℚ x (suc p) =
+        ap (λ v. v +ℚ cpow_im ur ui (suc p) *ℚ x (suc p)) ih_im in
+    step ∙ step2 ∙ ring (reify atom) unfold alike in tt
+
+pub cmul_assoc_cancel_re : (wr wi ur ui zr zi : ℚ)
+    → cmul_re wr wi ur ui ≡ 𝟙
+    → cmul_im wr wi ur ui ≡ 𝟘
+    → cmul_re wr wi (cmul_re ur ui zr zi) (cmul_im ur ui zr zi) ≡ zr
+cmul_assoc_cancel_re wr wi ur ui zr zi h_re h_im =
+    let assoc : cmul_re wr wi (cmul_re ur ui zr zi) (cmul_im ur ui zr zi)
+                ≡ cmul_re (cmul_re wr wi ur ui) (cmul_im wr wi ur ui) zr zi =
+        ring (reify atom) unfold alike in tt in
+    let sub1 : cmul_re (cmul_re wr wi ur ui) (cmul_im wr wi ur ui) zr zi
+               ≡ cmul_re 𝟙 (cmul_im wr wi ur ui) zr zi =
+        ap (λ v. cmul_re v (cmul_im wr wi ur ui) zr zi) h_re in
+    let sub2 : cmul_re 𝟙 (cmul_im wr wi ur ui) zr zi
+               ≡ cmul_re 𝟙 𝟘 zr zi =
+        ap (λ v. cmul_re 𝟙 v zr zi) h_im in
+    assoc ∙ sub1 ∙ sub2 ∙ ring (reify atom) unfold alike in tt
+
+pub cmul_assoc_cancel_im : (wr wi ur ui zr zi : ℚ)
+    → cmul_re wr wi ur ui ≡ 𝟙
+    → cmul_im wr wi ur ui ≡ 𝟘
+    → cmul_im wr wi (cmul_re ur ui zr zi) (cmul_im ur ui zr zi) ≡ zi
+cmul_assoc_cancel_im wr wi ur ui zr zi h_re h_im =
+    let assoc : cmul_im wr wi (cmul_re ur ui zr zi) (cmul_im ur ui zr zi)
+                ≡ cmul_im (cmul_re wr wi ur ui) (cmul_im wr wi ur ui) zr zi =
+        ring (reify atom) unfold alike in tt in
+    let sub1 : cmul_im (cmul_re wr wi ur ui) (cmul_im wr wi ur ui) zr zi
+               ≡ cmul_im 𝟙 (cmul_im wr wi ur ui) zr zi =
+        ap (λ v. cmul_im v (cmul_im wr wi ur ui) zr zi) h_re in
+    let sub2 : cmul_im 𝟙 (cmul_im wr wi ur ui) zr zi
+               ≡ cmul_im 𝟙 𝟘 zr zi =
+        ap (λ v. cmul_im 𝟙 v zr zi) h_im in
+    assoc ∙ sub1 ∙ sub2 ∙ ring (reify atom) unfold alike in tt
+
+pub sliding_dft_telescoping_re : (x : ℕ → ℚ) (wr wi ur ui : ℚ) (p : ℕ)
+    → cmul_re wr wi ur ui ≡ 𝟙
+    → cmul_im wr wi ur ui ≡ 𝟘
+    → sdft_step_re wr wi (cpow_re ur ui p) (cpow_im ur ui p)
+        (sdft_sum_re x ur ui p) (sdft_sum_im x ur ui p) (x p) (x zero)
+      ≡ sdft_sum_re (shift_sig x) ur ui p
+sliding_dft_telescoping_re x wr wi ur ui p h_re h_im =
+    let sr = sdft_sum_re x ur ui p in
+    let si = sdft_sum_im x ur ui p in
+    let fr = cpow_re ur ui p in
+    let fi = cpow_im ur ui p in
+    let s1 : sdft_step_re wr wi fr fi sr si (x p) (x zero)
+             ≡ cmul_re wr wi (sr +ℚ (fr *ℚ x p -ℚ x zero)) (si +ℚ fi *ℚ x p) =
+        ring (reify atom) unfold alike in tt in
+    let e_re = sdft_shift_re x ur ui p in
+    let e_im = sdft_shift_im x ur ui p in
+    let s2 : cmul_re wr wi (sr +ℚ (fr *ℚ x p -ℚ x zero)) (si +ℚ fi *ℚ x p)
+             ≡ cmul_re wr wi
+                 (cmul_re ur ui (sdft_sum_re (shift_sig x) ur ui p) (sdft_sum_im (shift_sig x) ur ui p))
+                 (cmul_im ur ui (sdft_sum_re (shift_sig x) ur ui p) (sdft_sum_im (shift_sig x) ur ui p)) =
+        λ t. cmul_re wr wi (e_re t) (e_im t) in
+    s1 ∙ s2 ∙ cmul_assoc_cancel_re wr wi ur ui
+        (sdft_sum_re (shift_sig x) ur ui p) (sdft_sum_im (shift_sig x) ur ui p) h_re h_im
+
+pub sliding_dft_telescoping_im : (x : ℕ → ℚ) (wr wi ur ui : ℚ) (p : ℕ)
+    → cmul_re wr wi ur ui ≡ 𝟙
+    → cmul_im wr wi ur ui ≡ 𝟘
+    → sdft_step_im wr wi (cpow_re ur ui p) (cpow_im ur ui p)
+        (sdft_sum_re x ur ui p) (sdft_sum_im x ur ui p) (x p) (x zero)
+      ≡ sdft_sum_im (shift_sig x) ur ui p
+sliding_dft_telescoping_im x wr wi ur ui p h_re h_im =
+    let sr = sdft_sum_re x ur ui p in
+    let si = sdft_sum_im x ur ui p in
+    let fr = cpow_re ur ui p in
+    let fi = cpow_im ur ui p in
+    let s1 : sdft_step_im wr wi fr fi sr si (x p) (x zero)
+             ≡ cmul_im wr wi (sr +ℚ (fr *ℚ x p -ℚ x zero)) (si +ℚ fi *ℚ x p) =
+        ring (reify atom) unfold alike in tt in
+    let e_re = sdft_shift_re x ur ui p in
+    let e_im = sdft_shift_im x ur ui p in
+    let s2 : cmul_im wr wi (sr +ℚ (fr *ℚ x p -ℚ x zero)) (si +ℚ fi *ℚ x p)
+             ≡ cmul_im wr wi
+                 (cmul_re ur ui (sdft_sum_re (shift_sig x) ur ui p) (sdft_sum_im (shift_sig x) ur ui p))
+                 (cmul_im ur ui (sdft_sum_re (shift_sig x) ur ui p) (sdft_sum_im (shift_sig x) ur ui p)) =
+        λ t. cmul_im wr wi (e_re t) (e_im t) in
+    s1 ∙ s2 ∙ cmul_assoc_cancel_im wr wi ur ui
+        (sdft_sum_re (shift_sig x) ur ui p) (sdft_sum_im (shift_sig x) ur ui p) h_re h_im
+
+-- ============================================================================
+-- 3. Hann & Hamming 3-tap frequency-domain convolution weight theorems
+--    For cosine-family window w(n) = a + 2*b*cos(2*pi*n/N):
+--      - Alternating 3-tap sum (peak at n = N/2): a - b - b ≡ 1
+--      - Endpoint sum (n = 0): Hann = 0, Hamming = 2/25 (= 0.08)
+--      - 3-tap frequency-domain convolution on alternating unit impulse (-1, 1, -1) ≡ 1
+-- ============================================================================
+
+pub cancel_pos_r : (a b c : ℚ) → 𝟘 <ℚ c → a *ℚ c ≡ b *ℚ c → a ≡ b
+cancel_pos_r a b c h_pos h_eq =
+    let h_inv : c *ℚ inv c ≡ 𝟙 = mul-inv_of_pos c h_pos in
+    let s1 : a ≡ a *ℚ (c *ℚ inv c) =
+        (ring (reify atom) unfold alike in tt) ∙ ap (λ v. a *ℚ v) (sym h_inv) in
+    let s2 : a *ℚ (c *ℚ inv c) ≡ (a *ℚ c) *ℚ inv c = ring (reify atom) unfold alike in tt in
+    let s3 : (a *ℚ c) *ℚ inv c ≡ (b *ℚ c) *ℚ inv c = ap (λ v. v *ℚ inv c) h_eq in
+    let s4 : (b *ℚ c) *ℚ inv c ≡ b *ℚ (c *ℚ inv c) = ring (reify atom) unfold alike in tt in
+    let s5 : b *ℚ (c *ℚ inv c) ≡ b =
+        ap (λ v. b *ℚ v) h_inv ∙ ring (reify atom) unfold alike in tt in
+    s1 ∙ s2 ∙ s3 ∙ s4 ∙ s5
+
+pub hann_3tap_peak_weights_sum_one :
+    window_3tap hann_a hann_b (𝟘 -ℚ 𝟙) 𝟙 (𝟘 -ℚ 𝟙) ≡ 𝟙
+hann_3tap_peak_weights_sum_one =
+    let h2 : q2 *ℚ inv q2 ≡ 𝟙 = mul-inv_of_pos q2 (lin tt (reify atom) unfold follows in tt) in
+    let h4 : q4 *ℚ inv q4 ≡ 𝟙 = mul-inv_of_pos q4 (lin tt (reify atom) unfold follows in tt) in
+    let h_scaled : window_3tap hann_a hann_b (𝟘 -ℚ 𝟙) 𝟙 (𝟘 -ℚ 𝟙) *ℚ q4 ≡ 𝟙 *ℚ q4 =
+        let s1 : window_3tap hann_a hann_b (𝟘 -ℚ 𝟙) 𝟙 (𝟘 -ℚ 𝟙) *ℚ q4
+                 ≡ q2 *ℚ (q2 *ℚ inv q2) +ℚ q2 *ℚ (q4 *ℚ inv q4) =
+            ring (reify atom) unfold alike in tt in
+        let s2 : q2 *ℚ (q2 *ℚ inv q2) +ℚ q2 *ℚ (q4 *ℚ inv q4) ≡ q2 *ℚ 𝟙 +ℚ q2 *ℚ 𝟙 =
+            λ t. q2 *ℚ (h2 t) +ℚ q2 *ℚ (h4 t) in
+        s1 ∙ s2 ∙ ring (reify atom) unfold alike in tt in
+    cancel_pos_r _ _ q4 (lin tt (reify atom) unfold follows in tt) h_scaled
+
+pub hann_3tap_endpoint_null :
+    window_3tap hann_a hann_b 𝟙 𝟙 𝟙 ≡ 𝟘
+hann_3tap_endpoint_null =
+    let h2 : q2 *ℚ inv q2 ≡ 𝟙 = mul-inv_of_pos q2 (lin tt (reify atom) unfold follows in tt) in
+    let h4 : q4 *ℚ inv q4 ≡ 𝟙 = mul-inv_of_pos q4 (lin tt (reify atom) unfold follows in tt) in
+    let h_scaled : window_3tap hann_a hann_b 𝟙 𝟙 𝟙 *ℚ q4 ≡ 𝟘 *ℚ q4 =
+        let s1 : window_3tap hann_a hann_b 𝟙 𝟙 𝟙 *ℚ q4
+                 ≡ q2 *ℚ (q2 *ℚ inv q2) -ℚ q2 *ℚ (q4 *ℚ inv q4) =
+            ring (reify atom) unfold alike in tt in
+        let s2 : q2 *ℚ (q2 *ℚ inv q2) -ℚ q2 *ℚ (q4 *ℚ inv q4) ≡ q2 *ℚ 𝟙 -ℚ q2 *ℚ 𝟙 =
+            λ t. q2 *ℚ (h2 t) -ℚ q2 *ℚ (h4 t) in
+        s1 ∙ s2 ∙ ring (reify atom) unfold alike in tt in
+    cancel_pos_r _ _ q4 (lin tt (reify atom) unfold follows in tt) h_scaled
+
+pub hamming_3tap_peak_weights_sum_one :
+    window_3tap hamming_a hamming_b (𝟘 -ℚ 𝟙) 𝟙 (𝟘 -ℚ 𝟙) ≡ 𝟙
+hamming_3tap_peak_weights_sum_one =
+    let h50 : q50 *ℚ inv q50 ≡ 𝟙 = mul-inv_of_pos q50 (lin tt (reify atom) unfold follows in tt) in
+    let h100 : q100 *ℚ inv q100 ≡ 𝟙 = mul-inv_of_pos q100 (lin tt (reify atom) unfold follows in tt) in
+    let h_scaled : window_3tap hamming_a hamming_b (𝟘 -ℚ 𝟙) 𝟙 (𝟘 -ℚ 𝟙) *ℚ q100 ≡ 𝟙 *ℚ q100 =
+        let s1 : window_3tap hamming_a hamming_b (𝟘 -ℚ 𝟙) 𝟙 (𝟘 -ℚ 𝟙) *ℚ q100
+                 ≡ (q50 +ℚ q4) *ℚ (q50 *ℚ inv q50) +ℚ (q50 -ℚ q4) *ℚ (q100 *ℚ inv q100) =
+            ring (reify atom) unfold alike in tt in
+        let s2 : (q50 +ℚ q4) *ℚ (q50 *ℚ inv q50) +ℚ (q50 -ℚ q4) *ℚ (q100 *ℚ inv q100)
+                 ≡ (q50 +ℚ q4) *ℚ 𝟙 +ℚ (q50 -ℚ q4) *ℚ 𝟙 =
+            λ t. (q50 +ℚ q4) *ℚ (h50 t) +ℚ (q50 -ℚ q4) *ℚ (h100 t) in
+        s1 ∙ s2 ∙ ring (reify atom) unfold alike in tt in
+    cancel_pos_r _ _ q100 (lin tt (reify atom) unfold follows in tt) h_scaled
+
+pub hamming_3tap_endpoint_pedestal :
+    window_3tap hamming_a hamming_b 𝟙 𝟙 𝟙 ≡ q2 /ℚ q25
+hamming_3tap_endpoint_pedestal =
+    let h25 : q25 *ℚ inv q25 ≡ 𝟙 = mul-inv_of_pos q25 (lin tt (reify atom) unfold follows in tt) in
+    let h50 : q50 *ℚ inv q50 ≡ 𝟙 = mul-inv_of_pos q50 (lin tt (reify atom) unfold follows in tt) in
+    let h100 : q100 *ℚ inv q100 ≡ 𝟙 = mul-inv_of_pos q100 (lin tt (reify atom) unfold follows in tt) in
+    let h_scaled : window_3tap hamming_a hamming_b 𝟙 𝟙 𝟙 *ℚ q100 ≡ (q2 /ℚ q25) *ℚ q100 =
+        let s1 : window_3tap hamming_a hamming_b 𝟙 𝟙 𝟙 *ℚ q100
+                 ≡ (q50 +ℚ q4) *ℚ (q50 *ℚ inv q50) -ℚ (q50 -ℚ q4) *ℚ (q100 *ℚ inv q100) =
+            ring (reify atom) unfold alike in tt in
+        let s2 : (q50 +ℚ q4) *ℚ (q50 *ℚ inv q50) -ℚ (q50 -ℚ q4) *ℚ (q100 *ℚ inv q100)
+                 ≡ (q50 +ℚ q4) *ℚ 𝟙 -ℚ (q50 -ℚ q4) *ℚ 𝟙 =
+            λ t. (q50 +ℚ q4) *ℚ (h50 t) -ℚ (q50 -ℚ q4) *ℚ (h100 t) in
+        let s3 : (q50 +ℚ q4) *ℚ 𝟙 -ℚ (q50 -ℚ q4) *ℚ 𝟙 ≡ (q4 +ℚ q4) *ℚ 𝟙 =
+            ring (reify atom) unfold alike in tt in
+        let s4 : (q4 +ℚ q4) *ℚ 𝟙 ≡ (q4 +ℚ q4) *ℚ (q25 *ℚ inv q25) =
+            ap (λ v. (q4 +ℚ q4) *ℚ v) (sym h25) in
+        let s5 : (q4 +ℚ q4) *ℚ (q25 *ℚ inv q25) ≡ (q2 /ℚ q25) *ℚ q100 =
+            ring (reify atom) unfold alike in tt in
+        s1 ∙ s2 ∙ s3 ∙ s4 ∙ s5 in
+    cancel_pos_r _ _ q100 (lin tt (reify atom) unfold follows in tt) h_scaled
+
+pub window_3tap_linear : (a b z0 z1 z2 y0 y1 y2 : ℚ)
+    → window_3tap a b (z0 +ℚ y0) (z1 +ℚ y1) (z2 +ℚ y2)
+      ≡ window_3tap a b z0 z1 z2 +ℚ window_3tap a b y0 y1 y2
+window_3tap_linear a b z0 z1 z2 y0 y1 y2 = ring (reify atom) unfold alike in tt
+
+-- ============================================================================
+-- 4. Circular ring-buffer wrap invariants & mirrored-buffer equivalence
+-- ============================================================================
+
+pub ring_next_lt : (head len : ℕ) → head < len → ring_next head len < len
+ring_next_lt head len h = grind
+
+pub ring_next_mod : (head len : ℕ) → head < len → ring_next head len ≡ (head + 1) % len
+ring_next_mod head len h = grind
+
+pub ring_idx_lt : (head pos len : ℕ) → head < len → pos < len → ring_idx head pos len < len
+ring_idx_lt head pos len hh hp = grind
+
+pub ring_idx_mod : (head pos len : ℕ)
+    → head < len → pos < len
+    → ring_idx head pos len ≡ (head + pos) % len
+ring_idx_mod head pos len hh hp = grind
+
+pub mirrored_ring_read_equiv : (inputs mirrored : List ℕ) (head pos len : ℕ)
+    → length inputs ≡ len
+    → length mirrored ≡ len + len
+    → head < len
+    → pos < len
+    → ((k : ℕ) → k < len → get_or mirrored k 0 ≡ get_or inputs k 0)
+    → ((k : ℕ) → k < len → get_or mirrored (k + len) 0 ≡ get_or inputs k 0)
+    → get_or mirrored (head + pos) 0 ≡ get_or inputs (ring_idx head pos len) 0
+mirrored_ring_read_equiv inputs mirrored head pos len _ _ hh hp h_lo h_hi =
+    let lt_idx : ring_idx head pos len < len = ring_idx_lt head pos len hh hp in
+    let idx = ring_idx head pos len in
+    grind (h_lo (head + pos), h_hi idx)
